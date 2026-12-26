@@ -14,6 +14,7 @@
 //   voice      three AMBE+2 frames of 72 bits a burst; A has the voice sync, B..F an EMB (QR 16,7,6): colour code, and with B..E
 //              the link control again (BPTC 128,77, 5-bit checksum), so a call joined late is still named
 #include "dmri.h"
+#include "avoice.h"
 
 void *memcpy(void *to, const void *from, __SIZE_TYPE__ n);
 
@@ -22,6 +23,7 @@ Dmr_t gDmr;
 #define RING   2048u                 // samples, 85 ms: the wire brings 32 at a time, voice is made between
 #define HIST   1024u                 // filtered samples kept: more than a burst with its CACH
 #define SPS    5u
+#define NOISY  67u                    // AVoiceLast_t's wrong: a weak call gives 48, noise 83 (4.5 and 7.8 wrong bits of a frame's 47)
 #define PERIOD 1440u                 // samples from a burst to the same slot's next (60 ms)
 #define TAIL   276u                  // samples after a sync's last symbol until its burst is all there
 #define NTAP   25u
@@ -50,14 +52,21 @@ typedef struct {
 	bool     on, pend, bs;               // bs: a base station's slot (it has a CACH before it)
 	uint8_t  n;                          // the voice burst due: 1..5 = B..F, 0 = a sync (A, or data)
 	uint8_t  bad, missed, frags;         // EMBs wrong in a row, syncs missed in a row, link control pieces held
+	uint8_t  ecc, eccn;                  // the last EMB's colour code, and how many in a row said it
 	uint8_t  pat;
 	int8_t   vote;                       // how sure the slot number is
 	int8_t   q;                          // the sampling instant past a symbol's sample, quarter samples, from the last sync
 	bool     voice_sync;                 // the pending sync is a voice sync's shape (sign as found)
 	bool     pi;                         // a privacy header came
+	bool     good;                       // the call is a real one: its link control or an EMB was right. Only then is it played
+	uint8_t  proof;                      // how much speaks for that so far: EMBs one after the other with one color code
+	uint8_t  held;                       // frames in hold: the first bursts', until that is known
+	uint8_t  hold[9][AVOICE_BITS];
+	AVoiceLast_t last;                   // of the voice frames before (AVOICE_Mend)
 	bool     fresh;                      // src and dst belong to the call now beginning or running
 	uint32_t at, due, seen;              // the pending sync's end; where this slot's next burst's sync would end; the last burst
 	float    r, a, m;                    // the pending sync: how alike, the signed level size, the middle
+	float    off;                        // a call's sampling instant past end, quarter samples, followed over its bursts
 	float    ta, tm;                     // the last good burst's level size and middle
 	uint8_t  emb[16];                    // the four pieces, 32 bits each
 } Track_t;
@@ -66,14 +75,16 @@ typedef struct {
 	volatile int16_t ring[RING];
 	volatile uint32_t in;
 	uint32_t out, n;
-	float    fir[NTAP];
+	float    fir[2u * NTAP];             // the last NTAP samples in one piece from fi on (each kept twice)
 	uint8_t  fi;
+	uint32_t fine;                       // a sync may be near: every sample is looked at until this one
 	int16_t  h[HIST];
 	int8_t   pat[NPAT][24];
 	float    psum[NPAT], pvar[NPAT];
 	uint32_t b_at;                       // the best sync match not yet taken
 	float    br, ba, bm;
 	uint8_t  bp;
+	uint8_t  stcc;                       // the last slot type's color code
 	Track_t  tr[2];
 	float    sym[144], sym2[144];        // a burst's symbols as sampled, with the CACH's 12 first
 	uint8_t  bits[33], cach[3];
@@ -83,8 +94,17 @@ typedef struct {
 } Rx_t;
 
 _Static_assert(sizeof(Rx_t) <= DMR_ROOM, "DMR_ROOM too small");
+_Static_assert(sizeof(((Rx_t *)0)->sym2) >= 512u && sizeof(((Rx_t *)0)->m196) >= 132u, "AVOICE_Mend's and SOFT's room");
 
 static Rx_t *s;
+static int8_t s_pol = 2;             // which way up this radio gives the levels, learned from what was read right: over 0 as sent, under 0
+                                     // upside down. As sent to begin with (so it came on a real site). Kept over a retune: it is the receiver's doing
+
+static void learn_pol(bool inv, int by)
+{
+	int v = s_pol + (inv ? -by : by);
+	s_pol = (int8_t)(v > 6 ? 6 : v < -6 ? -6 : v);
+}
 
 void DMR_Reset(void *room)
 {
@@ -279,6 +299,8 @@ static bool crc_ok(const uint8_t *d, uint16_t mask)   // 10 bytes and their CRC-
 
 static void call_over(Track_t *k, DmrSlot_t *o)
 {
+	k->good = false;
+	k->held = k->proof = 0;
 	o->voice = false;
 	k->n = 0;
 	k->fresh = false;
@@ -349,6 +371,8 @@ static void data_burst(Track_t *k, DmrSlot_t *o, unsigned type)
 		}
 		gDmr.lc_ok++;
 		gDmr.sure = true;
+		learn_pol(gDmr.inv, 3);
+		k->good = true;
 		if (type == 1u && !k->fresh)
 			k->pi = false;
 		link_control(k, o, d);
@@ -373,6 +397,7 @@ static void data_burst(Track_t *k, DmrSlot_t *o, unsigned type)
 		return;
 	}
 	gDmr.sure = true;
+	learn_pol(gDmr.inv, 3);
 	if (type == 0u) {                                  // privacy header: the call, or the data, is encrypted
 		k->pi = true;
 		o->enc = true;
@@ -426,6 +451,8 @@ static void embedded_lc(Track_t *k, DmrSlot_t *o)
 	}
 	gDmr.lc_ok++;
 	gDmr.sure = true;
+	learn_pol(gDmr.inv, 3);
+	k->good = true;
 	link_control(k, o, lc);
 }
 
@@ -521,10 +548,15 @@ static float equalize(float a, float m, const int8_t *want, int sign, float step
 
 #define EQ_WINS 0.8f                 // the equalized reading is taken only when it is this much closer to the levels
 
-static void decide(const float *x, float a, float m)       // 144 symbols into s->cach and s->bits
+#define SOFT ((int8_t *)s->m196)     // the burst's 132 symbols, 16 a level; a voice burst does not need that room for anything else
+
+static void decide(const float *x, float a, float m)       // 144 symbols into s->cach and s->bits, and SOFT
 {
 	for (unsigned i = 0; i < 144u; i++) {
-		int l = level((x[i] - m) / a);
+		float y = (x[i] - m) / a;
+		int l = level(y);
+		if (i >= 12u)
+			SOFT[i - 12u] = (int8_t)(y > 7.0f ? 112 : y < -7.0f ? -112 : (int)(y * 16.0f));
 		unsigned d = l == 3 ? 1u : l == 1 ? 0u : l == -1 ? 2u : 3u;      // +3 01, +1 00, -1 10, -3 11
 		uint8_t *to = i < 12u ? s->cach : s->bits;
 		unsigned k = i < 12u ? i : i - 12u;
@@ -534,14 +566,14 @@ static void decide(const float *x, float a, float m)       // 144 symbols into s
 }
 
 // slice the burst at end into s->bits and s->cach as if the levels were the right way up, in one of two ways. As it is: the
-// instant that fits best. Equalized: at q, the sync's instant (on a distorted signal the fit misleads), then the equalizer.
+// instant from..to (quarter samples) that fits best. Equalized: at q, the sync's instant (on a distorted signal the fit misleads), then the equalizer.
 // The second only when it comes much closer: on a good signal in noise the first is the better one. Returns the shift taken.
-static int slice(uint32_t end, float a0, float m0, int q, const int8_t *want, int sign)
+static int slice(uint32_t end, float a0, float m0, int q, int from, int to, const int8_t *want, int sign)
 {
 	float best = 1e30f, ba = a0, bm = m0, a = a0, m = m0, e;
 	int bq = 0;
 
-	for (int t = -4; t <= 4; t++) {
+	for (int t = from; t <= to; t++) {
 		float ta = a0, tm = m0;
 		gather(s->sym2, end, t);
 		e = fit(s->sym2, &ta, &tm);
@@ -578,6 +610,8 @@ static void turn_over(void)                          // the levels the other way
 {
 	for (unsigned i = 0; i < 33u; i++)
 		s->bits[i] ^= 0xAAu;
+	for (unsigned i = 0; i < 132u; i++)
+		SOFT[i] = (int8_t)-SOFT[i];
 	for (unsigned i = 0; i < 3u; i++)
 		s->cach[i] ^= 0xAAu;
 }
@@ -606,12 +640,31 @@ static void cach(Track_t *k, DmrSlot_t *o)
 
 static void voice_frames(unsigned t)
 {
-	static const uint16_t FROM[3][2] = { { 0, 0 }, { 72, 156 }, { 192, 192 } };   // a frame's first 36 bits, and its last 36
+	static const uint8_t FROM[3][2] = { { 0, 18 }, { 36, 78 }, { 96, 114 } };   // a frame's first 18 symbols, and its last 18
+	Track_t *k = &s->tr[t];
 
+	if (k->good)                                      // what waited, first
+		for (unsigned f = 0; f < k->held; f++) {
+			gDmr.voice++;
+			DMR_Voice(t, k->hold[f]);
+		}
+	if (k->good)
+		k->held = 0;
+	else if (k->held == 9u) {                         // the oldest burst makes room
+		memcpy(k->hold[0], k->hold[3], sizeof k->hold[0] * 3u);
+		memcpy(k->hold[3], k->hold[6], sizeof k->hold[0] * 3u);
+		k->held = 6;
+	}
 	for (unsigned f = 0; f < 3u; f++) {
-		uint8_t b[9];
-		for (unsigned i = 0; i < 72u; i++)
-			put(b, i, bit(s->bits, i < 36u ? FROM[f][0] + i : f == 1u ? FROM[f][1] + i - 36u : FROM[f][0] + i));
+		uint8_t b[AVOICE_BITS];
+		int8_t y[36];
+		memcpy(y, SOFT + FROM[f][0], 18);
+		memcpy(y + 18, SOFT + FROM[f][1], 18);
+		AVOICE_Mend(y, b, (int16_t *)s->sym2, &k->last);
+		if (!k->good) {
+			memcpy(k->hold[k->held++], b, sizeof b);
+			continue;
+		}
 		gDmr.voice++;
 		DMR_Voice(t, b);
 	}
@@ -630,26 +683,56 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		k->due = end + PERIOD;
 		return;
 	}
-	q = slice(end, a, m, k->q, sync ? s->pat[k->pat] : 0, k->a < 0 ? -1 : 1);
-	next = end + PERIOD + (uint32_t)(q >= 2 ? 1 : q <= -2 ? -1 : 0);
+	if (o->voice) {
+		// In a call the instant is known from the bursts before, and one burst moves it only a little: half of what a sync says,
+		// a tenth of what the fit does. When every burst set it anew the noise did: by the sixth burst the errors were up by half,
+		// and a fifth of a weak call's frames were lost (one NRF radio, 2026-12-26).
+		if (sync) {
+			float d = 4.0f * (float)(int32_t)(end - k->due) + (float)k->q - k->off;
+			if (d > -8.0f && d < 8.0f) {
+				k->off += 0.5f * d;
+				end = k->due;
+			} else
+				k->off = k->q;
+		}
+		int c = (int)(k->off + 100.5f) - 100;
+		if (c > 2 || c < -2) {                         // half a sample and more: the next one is nearer
+			int w = c > 0 ? 1 : -1;
+			end += (uint32_t)w;
+			k->off -= 4.0f * (float)w;
+			c -= 4 * w;
+		}
+		q = slice(end, a, m, c, c - 1, c + 1, sync ? s->pat[k->pat] : 0, k->a < 0 ? -1 : 1);
+		k->off += 0.1f * ((float)q - k->off);
+		next = end + PERIOD;
+	} else {
+		q = slice(end, a, m, k->q, -4, 4, sync ? s->pat[k->pat] : 0, k->a < 0 ? -1 : 1);
+		k->off = (float)q;
+		next = end + PERIOD + (uint32_t)(q >= 2 ? 1 : q <= -2 ? -1 : 0);
+		if (q >= 2 || q <= -2)                          // next is a sample on: off counts from it
+			k->off -= q > 0 ? 4.0f : -4.0f;
+	}
 	k->due = next;
 	if (sync) {
 		k->seen = end;
 		bool vshape = k->voice_sync, data = false;
 		unsigned dist, type = 0;
-		// as a data sync the levels' sense is the opposite of the shape found
-		bool dinv = vshape;
+		// As a data sync the levels' sense is the opposite of the shape found. A slot type that reads right says data. One that
+		// does not is a voice sync only if the levels are known to come that way up: else it is a data burst too weak to read.
+		// (Until 1.6 that was played as voice: an idle channel, received weakly, sounded like jumbled speech.)
+		bool dinv = vshape, known = s_pol >= 2 || s_pol <= -2, unread = false;
 		if (dinv)
 			turn_over();
 		type = golay_decode(slot_type_word(), &dist);
-		if (dist <= 1u || (dist <= 3u && gDmr.sure && dinv == gDmr.inv))
+		if (dist <= 1u || (dist <= 3u && known && dinv == (s_pol < 0))) {
 			data = true;
-		if (data) {
-			gDmr.inv = dinv;
-		} else {
+			if (dist <= 1u && (gDmr.cc == 0xFF || type >> 4 == gDmr.cc))
+				learn_pol(dinv, 1);
+		} else if (known && dinv == (s_pol < 0))
+			unread = true;
+		gDmr.inv = data || unread ? dinv : !dinv;
+		if (!data && !unread)
 			turn_over();                              // a voice sync then
-			gDmr.inv = !dinv;
-		}
 		if (k->pat == P_DS1 || k->pat == P_DS2)
 			o->slot = (uint8_t)(k->pat == P_DS1 ? 1u : 2u);
 		if (k->bs)
@@ -657,11 +740,22 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		k->missed = 0;
 		k->ta = gDmr.dev;
 		k->tm = gDmr.mid;
+		if (unread) {
+			gDmr.dsync++;
+			gDmr.st_bad++;
+			if (o->voice && ++k->missed >= 2u)        // in a call one may be a misread voice sync
+				call_over(k, o);
+			else if (o->voice)
+				k->n = 1;
+			return;
+		}
 		if (data) {
 			gDmr.dsync++;
 			if (dist <= 3u) {
 				gDmr.st_ok++;
-				gDmr.cc = (uint8_t)(type >> 4);
+				if (type >> 4 == s->stcc || (gDmr.cc == 0xFF && dist == 0u))   // twice, or without an error
+					gDmr.cc = (uint8_t)(type >> 4);
+				s->stcc = (uint8_t)(type >> 4);
 				data_burst(k, o, type & 15u);
 			}
 			return;
@@ -669,6 +763,7 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		gDmr.vsync++;
 		if (!o->voice) {
 			o->voice = true;
+			k->last = (AVoiceLast_t){ 255, 0, 0 };
 			if (!k->fresh) {                          // no header heard: who it is comes with bursts B..E
 				o->known = false;
 				o->enc = k->pi;
@@ -691,7 +786,7 @@ static void burst(unsigned t, uint32_t end, bool sync)
 	if (k->bs)
 		cach(k, o);
 	if (k->n == 0) {                                   // A was due: its sync lost in noise; once is stepped over
-		if (++k->missed >= 2u) {
+		if (++k->missed >= 2u && k->last.wrong > NOISY) {
 			call_over(k, o);
 			return;
 		}
@@ -704,7 +799,16 @@ static void burst(unsigned t, uint32_t end, bool sync)
 	unsigned dist, v = qr_decode(field(s->bits, 108, 8) << 8 | field(s->bits, 148, 8), &dist);
 	if (dist <= 2u && (gDmr.cc == 0xFF || (v >> 3) == gDmr.cc || dist == 0u)) {
 		gDmr.emb_ok++;
-		gDmr.cc = (uint8_t)(v >> 3);
+		uint8_t c = (uint8_t)(v >> 3);               // one EMB misread must not set the code the next ones are held to
+		k->eccn = c != k->ecc ? 1u : k->eccn < 4u ? (uint8_t)(k->eccn + 1u) : k->eccn;
+		k->ecc = c;
+		if (gDmr.cc == 0xFF ? k->eccn >= 2u : k->eccn >= 4u)
+			gDmr.cc = c;
+		// Noise passes as an EMB one time in four (two bits may be wrong), so one alone says little: one without an error,
+		// or two in a row that agree, and the call is real.
+		k->proof = (uint8_t)((k->eccn > 1u ? k->proof : 0u) + 3u - dist);
+		if (k->proof >= (gDmr.cc == 0xFF || c != gDmr.cc ? 4u : 3u))
+			k->good = true;
 		k->bad = 0;
 		k->missed = 0;
 		k->seen = end;
@@ -717,7 +821,16 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		}
 	} else {
 		gDmr.emb_bad++;
-		if (++k->bad >= 5u) {
+		k->proof = 0;
+		k->eccn = 0;
+		// Three unread in a row, and the voice words are noise too: silence is better than what comes of it. While those read,
+		// it goes on: an EMB has 16 bits and a weak call's are often unread three times over (the speech was cut to pieces).
+		bool noise = !k->good || k->last.wrong > NOISY;
+		if (k->bad >= 2u && noise)
+			k->good = false;
+		if (k->bad < 5u)
+			k->bad++;
+		if (k->bad >= 5u && noise) {
 			call_over(k, o);
 			return;
 		}
@@ -798,23 +911,25 @@ static bool near_due(uint32_t now)
 	return false;
 }
 
-static void look(uint32_t now)                       // is a sync's last symbol at sample now?
+static bool look(uint32_t now)                       // is a sync's last symbol at sample now? true: at least something like it
 {
 	float v[24], sum = 0, sq = 0;
+	bool some = false;
 
 	for (unsigned i = 0; i < 24u; i++) {
 		v[i] = at(now - (23u - i) * SPS);
 		sum += v[i];
 		sq += v[i] * v[i];
 	}
-	float var = sq - sum * sum / 24.0f, least = near_due(now) ? 0.65f : 0.82f;
+	float var = sq - sum * sum * (1.0f / 24.0f), least = near_due(now) ? 0.65f : 0.82f;
 	if (var <= 0)
-		return;
+		return false;
 	for (unsigned p = 0; p < NPAT; p++) {
 		float dot = 0;
 		for (unsigned i = 0; i < 24u; i++)
 			dot += v[i] * (float)s->pat[p][i];
 		float cov = dot - sum * s->psum[p] * (1.0f / 24.0f), full = var * s->pvar[p];
+		some |= cov * cov > 0.45f * full;
 		if (cov * cov <= least * full)                  // nearly always: no division
 			continue;
 		float r = cov * cov / full;
@@ -826,26 +941,35 @@ static void look(uint32_t now)                       // is a sync's last symbol 
 			s->bp = (uint8_t)p;
 		}
 	}
+	return some;
 }
 
 static void sample(int16_t in)
 {
-	float f = 0;
-	unsigned j;
+	float f;
+	const float *x;
 
-	s->fir[s->fi] = (float)in;
+	s->fir[s->fi] = s->fir[s->fi + NTAP] = (float)in;
 	s->fi = (uint8_t)(s->fi + 1u == NTAP ? 0u : s->fi + 1u);
-	j = s->fi;                                          // the oldest
-	for (unsigned i = 0; i < NTAP; i++) {
-		f += s->fir[j] * TAP[i < 13u ? i : NTAP - 1u - i];
-		j = j + 1u == NTAP ? 0u : j + 1u;
-	}
+	x = s->fir + s->fi;                                 // the oldest
+	f = x[12] * TAP[12];
+	for (unsigned i = 0; i < 12u; i++)                  // the taps are the same from both ends
+		f += (x[i] + x[NTAP - 1u - i]) * TAP[i];
 	f = f > 32767.0f ? 32767.0f : f < -32767.0f ? -32767.0f : f;
 	uint32_t now = s->n++;
 	s->h[now & (HIST - 1u)] = (int16_t)f;
 	if (now < HIST)
 		return;
-	look(now);
+	// Looking takes most of the processor. A sync is alike for some samples around its end, so every other sample will do until
+	// one looks a little like it: then the one before it and all of the next.
+	bool fine = (int32_t)(s->fine - now) > 0;
+	if (fine || !(now & 1u)) {
+		if (look(now)) {
+			if (!fine)
+				look(now - 1u);
+			s->fine = now + 4u;
+		}
+	}
 	if (s->br > 0 && now - s->b_at >= 3u) {
 		take_sync();
 		s->br = 0;
@@ -874,10 +998,12 @@ void DMR_Poll(void)
 {
 	if (!s)
 		return;
-	while (s->out != s->in) {
+	uint32_t to = s->in;                            // what is there now, not what comes meanwhile: a processor too slow for it
+	while (s->out != to) {                          // must still come back (it hung until the watchdog restarted the radio)
 		if (s->in - s->out > RING) {
 			gDmr.lost += s->in - s->out - RING / 2u;
-			s->out = s->in - RING / 2u;
+			to = s->in;
+			s->out = to - RING / 2u;
 			memset(s->tr, 0, sizeof s->tr);
 			gDmr.t[0].on = gDmr.t[0].voice = gDmr.t[1].on = gDmr.t[1].voice = false;
 		}
