@@ -456,10 +456,12 @@ void C4FM_Poll(void)
 {
 	if (!s)
 		return;
-	while (s->out != s->in) {
+	uint32_t to = s->in;                            // what is there now, not what comes meanwhile: a processor too slow for it
+	while (s->out != to) {                          // must still come back (it hung until the watchdog restarted the radio)
 		if (s->in - s->out > RING) {
 			gC4fm.lost += s->in - s->out - RING / 2u;
-			s->out = s->in - RING / 2u;
+			to = s->in;
+			s->out = to - RING / 2u;
 			s->on = false;
 		}
 		sample(s->ring[s->out++ & (RING - 1u)]);
