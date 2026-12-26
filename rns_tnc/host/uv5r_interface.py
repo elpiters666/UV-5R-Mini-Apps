@@ -168,8 +168,14 @@ class UV5RInterface(Interface):
             raise ValueError("No port specified for the UV5R interface")
 
         self.air_mtu = mtu        # physical radio KISS payload cap (224 B)
-        self.frag_frame = min(self.air_mtu, FRAG_MAX_FRAME) if self.fragment \
-            and self.air_mtu > FRAG_HDR else self.air_mtu
+        ff = int(c["fragment_frame"]) if "fragment_frame" in c else FRAG_MAX_FRAME
+        self.frag_frame = max(FRAG_HDR + 1, min(self.air_mtu, ff)) \
+            if self.fragment and self.air_mtu > FRAG_HDR else self.air_mtu
+        # fragment_frame: optional override of FRAG_MAX_FRAME (180 default),
+        # clamped to [FRAG_HDR+1, air_mtu]. fragment_gap: optional pause after
+        # READY before the next fragment (seconds, default 0); helps slow/BLE
+        # hosts that block while draining notifications. Neither changes the
+        # upper-layer Reticulum/LXMF/Sideband contract.
         # Links negotiate the radio's real air MTU natively (Reticulum's
         # per-interface HW_MTU signalling + MTU discovery), so link/Resource
         # packets fit single air frames and are not fragmented. Only packets
@@ -192,6 +198,8 @@ class UV5RInterface(Interface):
         self.interface_ready = True
         self.flow_control_timeout = int(c["flow_control_timeout"]) \
             if "flow_control_timeout" in c else 5
+        self.fragment_gap = float(c["fragment_gap"]) \
+            if "fragment_gap" in c else 0.0
         self.flow_control_locked = time.time()
         self.first_tx = None
         self._tx_frames = []      # remaining fragments of the current packet
@@ -326,6 +334,15 @@ class UV5RInterface(Interface):
     def queue(self, data):
         self.packet_queue.append(data)
 
+    def _gap_wait(self):
+        # Optional inter-fragment pause, keeping flow_control_locked fresh
+        # while sleeping so the watchdog does not queue the next packet.
+        end = time.time() + self.fragment_gap
+        while time.time() < end:
+            if self.flow_control:
+                self.flow_control_locked = time.time()
+            time.sleep(min(0.05, end - time.time()))
+
     def process_queue(self):
         # Stock semantics (KISSInterface.py:291-297), plus next fragment of
         # the current upper-layer packet when fragmentation is enabled.
@@ -334,6 +351,7 @@ class UV5RInterface(Interface):
                 if self.flow_control:
                     self.flow_control_locked = time.time()
                 frame = self._tx_frames.pop(0)
+                if self.fragment_gap > 0: self._gap_wait()
                 self._write_kiss_frame(frame)
                 return
             if len(self.packet_queue) > 0:

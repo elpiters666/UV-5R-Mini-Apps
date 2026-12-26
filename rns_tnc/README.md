@@ -252,6 +252,20 @@ Verified so far:
     than ~200 B (hence the 180 B fragment budget); Reticulum retries handle
     losses, and a message/link attempt can fail after its retry budget on a
     bad RF window.
+* **BLE host link on the same bench**: `ble_bridge.py` (NUS/bleak) connected
+  to the radio and carried KISS reliably host->radio->RF: 10/10 50 B frames
+  decoded by the HackRF at both 144.390 and 432.500 MHz (5/5 at 433.500).
+  Radio->BLE RF reception degraded badly in BLE mode (VHF 8/20 frames, UHF
+  432.500 0/20, UHF 433.500 1/20; cable control 7/10 at 432.500), and a
+  SidebandCore A(radio)->B(HackRF) 16 B message passed once with matching
+  SHA-256 over BLE. The app's blocking `BT_Send()` in `kiss_send()` can stall
+  `tick()` for 300-500 ms on a 180 B BLE output while `FSKRX_Raw` holds only
+  ~204 ms, losing the next RF fragment; `fragment_gap` is a timing workaround
+  and BLE/UHF coexistence still needs a firmware test. Preamble timing tests
+  (8-150 flags, 50-1000 ms) show no mandatory extra channel-open delay beyond
+  ~8 flags; default `txdelay = 300 ms` is safe; post-TX turnaround delay
+  showed no systematic dead time. Details and code suggestions are in
+  [`host/BENCHMARKS.md`](host/BENCHMARKS.md).
 
 **Not hardware-tested yet:** NRF (non-B) radios, firmware versions other than
 1.0.26, and a link between **two real UV-5R Mini radios** (the peer here was

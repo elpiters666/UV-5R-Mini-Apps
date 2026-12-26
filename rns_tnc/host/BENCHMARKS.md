@@ -282,3 +282,186 @@ random-content messages, wait for the receiver's SHA-256, and record observed
 air frames. Radio VFO was changed with the serial monitor (`!set put 21
 <MHz>` after leaving the app, then MENU -> APPS -> RNS TNC), with the app
 reopened at the target frequency.
+
+## 8. BLE host link validation (same RF bench)
+
+The same two-node bench was repeated with the radio in **BLE** mode
+(`RNS TNC` title shows `BLE OK`, app's `4` toggle selects BLE instead of
+CABLE); node A used `port = socket://127.0.0.1:5005` through `ble_bridge.py`
+(`bleak`, Nordic UART Service, ATT MTU 23 = 20-byte notifications), node B
+still used the HackRF KISS bridge on `:5006`. Radio VFO 144.390 and 432.500
+were tested; 433.500 was used as an extra UHF check.
+
+### Host KISS path (single 50 B frames, HackRF peer)
+
+| Path | VHF 144.390 | UHF 432.500 | UHF 433.500 |
+|---|---:|---:|---:|
+| Radio <- BLE (host sends KISS frame over BLE, radio transmits RF, HackRF decodes) | **10/10** | **10/10** | **5/5** |
+| Radio -> BLE (HackRF transmits RF, radio receives and sends KISS DATA over BLE) | **8/20 (40%)** | **0/20 (0%)** | **1/20 (5%)** |
+| Control: cable mode radio RX, same UHF 432.500 | (not compared) | **7/10 (70%)** | — |
+
+`ble_bridge.py` connected to the paired radio (`CF:B0:3F:6E:C9:7C`, name
+`EPIC HARE 89`) and forwarded KISS commands/READY/data in both directions.
+**BLE host->radio TX is reliable; radio RF reception in BLE mode is severely
+degraded**, much more on UHF than VHF, even though the same HackRF frames
+decode at 70% with the cable.
+
+### SidebandCore LXMF over BLE
+
+- UHF 432.500: one **A (radio via BLE) -> B (HackRF) 16 B** SidebandCore
+  message was delivered complete with matching SHA-256
+  (`1a51635e...65e9393f`, 8.1 s) while the radio was in `BLE OK`; the message
+  used the same 2-fragment interface packet and BLE path. Further discovery/
+  message attempts were unreliable because B's 224 B announce fragments
+  (180 + 62) are received in BLE mode with low probability and the second
+  fragment can be lost while the radio is blocked sending the first frame's
+  BLE notifications.
+- A full BLE SidebandCore matrix could not be completed reliably with the
+  current app build: discovery requires receiving B's 180+62 announce pair
+  (or A's announces at B), which fails often at UHF; with `fragment_gap =
+  1.0` on the HackRF side the gap avoids overlapping the radio's BLE output
+  but does not fix the RF reception loss itself.
+
+### Why BLE reception differs (measured + code analysis)
+
+1. **Blocking BLE output in the app** (`rns_tnc.c` `kiss_send()` calls
+   `BT_Send()` directly from `tick()`): the firmware's `BT_Send()` splits the
+   KISS frame into 20-byte GATT notifications and waits for controller
+   credits/connection events in a loop (up to 2 s). A 180 B receive frame
+   becomes ~10 notifications; at the 30-50 ms slow BLE connection interval
+   that is 300-500 ms inside one app tick. The app's `raw_stream()` keeps only
+   the last `FSKRX_RAW = 32` FIFO words; measured word rate is ~157 words/s,
+   so the raw buffer holds only ~204 ms. The next RF fragment (e.g. the 62 B
+   second half of a 180+62 announce) arrives during that block and is lost.
+   This explains the observed "first fragment decoded, second always missing"
+   pattern and why `fragment_gap` helps timing but not the RF path.
+2. **BLE radio coexistence / interference**: in BLE mode the same cable-mode
+   RF path drops from 7/10 to 0/20 at 432.500 and 1/20 at 433.500, while VHF
+   is 8/20. The BLE controller starts its own radio clocks (`CLK_CON1`,
+   VDC13 1.40 V, 24 MHz/48 MHz PLL) as stock does and connection events occur
+   every 30-50 ms (15 ms during "fast" transfers). 24 MHz x 18 = 432 MHz,
+   so BLE clock/controller bursts are a plausible UHF desense/spur mechanism;
+   the firmware also runs BLE from the main loop (`BTLE_Tick`), and
+   `rate()` switches to 15 ms when data flows. This needs a firmware-side
+   test (longer connection interval/lower BLE power) to confirm.
+3. **Cable mode does not have the blocking output path**: serial writes are
+   one short paced write per 48 B/20 ms in `UV5RInterface`, so the radio's
+   `tick` keeps draining `FSKRX_Raw` and frames decode much better.
+
+### Workarounds / mitigations tried on the host side
+
+- `fragment_gap = 1.0` (new `UV5RInterface` config option): pauses between
+  fragments of one upper-layer packet after READY so a BLE peer has time to
+  drain its KISS output before the next fragment arrives. This is a timing
+  workaround for the blocking `BT_Send`; it does not recover frames lost to
+  BLE/RF coexistence.
+- `fragment_frame` (new config option, default 180) lets a bench choose a
+  smaller/larger air-frame budget (e.g. 224 to avoid fragmentation where the
+  link fits, or smaller for BLE); 180 remains the recommended default for
+  this radio's RX reliability.
+- Use cable for RX-heavy traffic until the app BLE output/interference
+  issues are fixed; BLE is currently reliable for host->radio control/TX.
+
+## 9. Reception improvement research and timing measurements
+
+### Sources checked
+
+- **Open-UV5R-Mini issue #164 (KD8IAY)**: stock FSKRX mode 0 failed most
+  packets (~2/110) because the chip never matched the AX.25 preamble with
+  the TA1JS 1x sync, `REG_72` free-runs the bit clock after sync (random
+  sample phase), and the 250 B window often ended mid-frame. Fix in the app:
+  `REG_72 = 24778` (2 samples/bit, 2400 Hz), `REG_5D` bits 7-5 = 7 (~2042 B,
+  6.8 s window), sync `0xFFFC`, dual sample-phase NRZI/HDLC/FCS decoder,
+  early window restart only when quiet (no carrier 300 ms and no flag pair
+  1 s), no screen redraw while flags arrive; FX.25 RS repair improves
+  direwolf senders to 8-9/10. Remaining errors are the BK4819 demodulator
+  itself (fast 1200/2200 alternation, lopsided deviation, overload).
+- **Issue #164 comments**: 0x4829 NRFB users report duplicate/stale FIFO
+  words from the firmware tail drain (`TAIL_WORDS=8` reading an empty FIFO);
+  not proven inside real frames, but a firmware tail-drain/FIFO fix is
+  suggested. Issues #159, #150 report the same symptom; PR #103's FFSK
+  1200/2400 profile decoded only 1/10 in KD8IAY's comparison; PR #175 puts
+  mode 2 (2x long-window dual-phase) into the firmware driver.
+- **Open-UV5R-Mini docs BLUETOOTH.md**: BLE serial uses Nordic UART Service,
+  ATT MTU 23 (20 B notifications); connection interval 30-50 ms, 15 ms when
+  data is flowing; `BT_Send` waits for controller credits (up to 2 s); the
+  controller runs its own HCI event loop from `APP_Tick`; BLE start uses
+  stock's clocks/VDC13; BLE radio is 2.4 GHz only.
+- **Open-UV5R-Mini docs RE-NOTES / RX-WIRE**: TX/RX switching settling is
+  about 11 ms; BK4819 receive audio does not reach the MCU (the FSK engine or
+  a hardware receive-audio wire is needed).
+- **TA1JS / uv-k5-aprs / armel APRS RX**: same BK4819 FSK engine; UV-K5
+  APRS uses hardware FFSK 1200/1800 TX (non-Bell-202) and raw FIFO software
+  decode; useful as a reference for register setup, not as a drop-in for
+  Bell 202 TX.
+
+### Preamble / channel-open to data-start measurement
+
+HackRF TX -> radio RX in cable mode at 432.500, 50 B frames, 8 trials per
+KISS TXDELAY setting (HackRF preamble flags approximate):
+
+| KISS TXDELAY (10 ms units) | preamble | decoded |
+|---:|---:|---:|
+| 5 | ~8 flags / 50 ms | 6/8 |
+| 10 | ~15 flags / 100 ms | 6/8 |
+| 15 | ~23 flags / 150 ms | 5/8 |
+| 20 | ~30 flags / 200 ms | 2/8 |
+| 30 | ~45 flags / 300 ms (default) | 6/8 |
+| 60 | ~90 flags / 600 ms | 5/8 |
+| 100 | ~150 flags / 1000 ms | 6/8 |
+
+The chip with the app's 2x/0xFFFC setup already syncs with ~8 preamble flags;
+longer preambles do not change the ~50-75% per-frame success ceiling. Keep
+the default `txdelay = 300 ms` (45 flags): it is safe for third-party TNCs
+and costs little; no mandatory extra delay between channel keying and data
+start was found beyond normal preamble flags.
+
+### Radio TX -> RX turnaround measurement
+
+Radio transmits a 50 B frame (cable KISS), then HackRF sends a 50 B frame
+after delay D; 2 trials per delay at 432.500:
+
+| D after radio READY | decoded |
+|---:|---:|
+| 0 s | 1/2 |
+| 0.25 s | 1/2 |
+| 0.5 s | 0/2 |
+| 1 s | 2/2 |
+| 2 s | 1/2 |
+| 3 s | 1/2 |
+| 4 s | 1/2 |
+| 5 s | 1/2 |
+| 6 s | 2/2 |
+
+No systematic dead time is required in cable mode: D=0 can decode and the
+overall ~50% loss is the NRFB FSKRX intermittency, not a fixed switch delay.
+The earlier bench 5 s adaptive `tx_guard` was therefore a conservative
+half-duplex collision aid, not a measured radio requirement; `flow_control_timeout
+= 12` is only needed when such a guard is used.
+
+### Code suggestions (for app/firmware, not flashed here)
+
+1. **App BLE output ring (highest priority)**: replace blocking `BT_Send()`
+   in `rns_tnc.c` `kiss_send()`/`kiss_ready()` with a small app output ring
+   (e.g. 512-768 B; current app RAM is ~730 B of the 1536 B budget) drained
+   from `tick()` using `BT_SendStart()` (or one 20 B notification per tick)
+   without waiting for credits. Then `FSKRX_Poll`/`raw_stream` runs during
+   BLE output and the next RF fragment is not lost. Keep a bounded ring and
+   report drops instead of blocking.
+2. **Firmware BLE coexistence**: add an app/firmware option to use a slower
+   BLE connection interval (e.g. 70-100 ms instead of 30-50/15 ms) while a
+   radio RX app uses the serial link, and/or lower BLE TX power while
+   receiving; test with `btmon`/connection update on the radio. Also avoid
+   the `rate()` switch to 15 ms for KISS traffic if it worsens RX. This
+   directly tests the 24 MHz-spur/UHF coexistence hypothesis seen above
+   (0/20 UHF vs 8/20 VHF in BLE mode).
+3. **Firmware FSKRX tail drain**: investigate `TAIL_WORDS=8` stale FIFO
+   words reported in #164; if they enter the raw stream inside a frame,
+   fix the FIFO/tail handling in `src/radio/fskrx.c` (PR #175 already
+   proposes mode 2 2x/long-window; the app carries the same decoder).
+4. **Keep native interface choices**: 180 B fragment budget, 224 B link MTU,
+   dual-phase app decoder, no redraw within 1.5 s of flags, quiet-only window
+   restart. Do not increase frames above 180 B for this NRFB unit.
+5. **Host-side**: keep `fragment_gap` for BLE/slow peers, use cable for
+   RX-heavy tests, and use `fragment_frame` only for controlled bench
+   comparisons; standard Reticulum/Sideband compatibility is unchanged.

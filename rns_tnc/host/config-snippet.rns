@@ -47,6 +47,14 @@
   # reassembles them on the peer UV5RInterface. Reticulum/LXMF/Sideband stay
   # standard. Both ends of a link must enable it.
   fragment = True
+  # Optional air-frame budget (default 180): 180 keeps NRFB RX reliable;
+  # a bench may lower it for lossy BLE, or raise it toward 224 to avoid
+  # fragmenting packets that already fit the KISS cap.
+  fragment_frame = 180
+  # Optional pause between fragments after READY (seconds, default 0).
+  # Useful with BLE/slow hosts whose blocking notification output can delay
+  # the next fragment; does not fix RF/BLE coexistence loss (see BENCHMARKS).
+  fragment_gap = 0
 
   # 224 default: payload + FCS (226) fits the radio's RX modem FIFO (250 B)
   # with headroom, and stays above RNS's absolute minimum MTU (219).
