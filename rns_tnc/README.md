@@ -151,18 +151,23 @@ python3 tnc_probe.py --port socket://127.0.0.1:5005 --call N0CALL-1
   existing BLE serial service (`bt/bt.h`: `BT_Init`, `BT_Send`,
   `BT_IsConnected`; Nordic UART Service, same as BT SERIAL/BT CHIRP). The
   receive callback copies into a 256-byte app ring drained in the tick, so
-  `BT_Send`/`BTLE_Tick` re-entry cannot corrupt the KISS parser. The app stays
-  in the APPS section (no `APP_BT` flag); it calls `BT_Init(bt_rx)` every tick
-  while BLE is selected, so it also keeps the handler if BLUETOOTH ON lends
-  the link to the core monitor between ticks. Flow control is unchanged: one
-  KISS frame in flight, the radio answers READY when it is on the air or
-  dropped.
+  `BT_Send`/`BTLE_Tick` re-entry cannot corrupt the KISS parser. The output
+  path queues KISS bytes (including READY) in a 512-byte ring and sends at
+  most one 20-byte notification per tick through `BT_Send`, so a slow BLE
+  link does not block `tick()` and `FSKRX_Raw` for a whole frame. The app
+  stays in the APPS section (no `APP_BT` flag); it calls `BT_Init(bt_rx)`
+  every tick while BLE is selected, so it also keeps the handler if
+  BLUETOOTH ON lends the link to the core monitor between ticks. Flow control
+  is unchanged: one KISS frame in flight, the radio answers READY when it is
+  on the air or dropped.
 * **One frame in flight**: with flow control the host waits for READY after
   each frame; drops (busy/oversize) also answer READY, so the host can never
   deadlock against the radio.
-* **~730 B of app RAM** (the receive decoder buffers live in the core's 16 KB
-  scratch RAM via `SCRATCH_Get`), no malloc, all work per tick bounded (KISS
-  drain capped per tick, CSMA deadline-based).
+* **~1.35 KB of app RAM** (data + bss 1349 B of the 1536 B an app gets,
+  including the 512 B BLE output ring; the receive decoder buffers live in
+  the core's 16 KB scratch RAM via `SCRATCH_Get`), no malloc, all work per
+  tick bounded (KISS drain capped per tick, one BLE notification per tick,
+  CSMA deadline-based).
 * **TX AFSK workaround for NRFB 1.0.26**: the app does not call
   `RADIO_SendAfsk`, because on NRFB (BK4819 `REG_00 = 0x4829`, firmware
   `v1.0.26`) `BK4819_TxMonitor(true)` writes `REG_48 = 0xB8A2` and that kills
@@ -182,6 +187,11 @@ Verified so far:
 * `gcc -std=c11 -Wall -Wextra` clean against the firmware's own headers and
   host stubs (`tests/`, `tests/stubs/`, `src/`), on the current `main` and on
   `v1.0.22`.
+* Host C test of the BLE output ring (`validation/ble_ring_host.py`, needs a
+  firmware checkout via `UV5R_FW`): worst-case 451 B escaped frame plus READY
+  fits 512 B, frames are queued whole or dropped whole, one 20-byte
+  notification goes out per tick while `FSKRX_Raw` is still called, wrap and
+  `BT_Send` failure paths, disconnect clears the ring.
 * Built with the Apps page's wasm toolchain (site build of the app, shelf
   slot), static RAM well inside the 1536 B an app gets, no malloc.
 * Host↔radio KISS round-trip simulation (`validation/kiss_simtest.py`) and
@@ -261,7 +271,10 @@ Verified so far:
   SHA-256 over BLE. The app's blocking `BT_Send()` in `kiss_send()` can stall
   `tick()` for 300-500 ms on a 180 B BLE output while `FSKRX_Raw` holds only
   ~204 ms, losing the next RF fragment; `fragment_gap` is a timing workaround
-  and BLE/UHF coexistence still needs a firmware test. Preamble timing tests
+  and BLE/UHF coexistence still needs a firmware test. The app now queues BLE
+  output in a 512 B ring and drains one 20-byte notification per tick (host C
+  test `validation/ble_ring_host.py`; not yet re-benchmarked on the radio),
+  and `fragment_gap` remains useful for slow peers. Preamble timing tests
   (8-150 flags, 50-1000 ms) show no mandatory extra channel-open delay beyond
   ~8 flags; default `txdelay = 300 ms` is safe; post-TX turnaround delay
   showed no systematic dead time. Details and code suggestions are in

@@ -18,7 +18,7 @@
  *        sample streams (NRZI, HDLC, FCS) and mends FX.25 blocks (RS), see
  *        dx_* and fx_*. 1200/2400 (mode 1): FSKRX_Poll, the firmware's own
  *        decoder. Either -> KISS-escaped -> host write (cable SerialFeature
- *        or BLE BT_Send).
+ *        or the BLE output ring drained by BT_Send, see bt_out_drain).
  *
  * Design notes:
  *   - Frames ride raw (no AX.25 header): AX25_RxBit validates only the HDLC
@@ -49,9 +49,13 @@
  *   - BLE uses the core's public Bluetooth API (BT_Init/BT_Send/BT_IsConnected,
  *     bt/bt.h), which an app may call without an APP_BT flag. The receive
  *     handler runs in the main loop (BTLE_Tick) and copies into a 256-byte
- *     app ring; the tick feeds kiss_byte. Pair the PC once with the radio's
- *     BLUETOOTH ON (menu) or BT SERIAL's 5 pairing mode; ENABLE_BT_PAIRED_ONLY
- *     is on by default, so a paired host reconnects encrypted.
+ *     app ring; the tick feeds kiss_byte. Output is queued in a 512-byte ring
+ *     (one worst-case escaped frame plus a READY) and drained as one 20-byte
+ *     notification per tick: a whole-frame BT_Send() would block tick() and
+ *     FSKRX_Raw for the whole frame, losing the next RF fragment. Pair the PC
+ *     once with the radio's BLUETOOTH ON (menu) or BT SERIAL's 5 pairing mode;
+ *     ENABLE_BT_PAIRED_ONLY is on by default, so a paired host reconnects
+ *     encrypted.
  *   - Foreground only: a background app has no serial session, so the modem
  *     runs while the app is open. Tune the radio to an amateur packet
  *     frequency first; the app uses the current VFO. leave() shuts the modem
@@ -96,6 +100,10 @@
 
 #define BT_RING       256u                    /* BLE receive ring, one KISS frame
                                                  with escaping fits (host paces) */
+#define BT_OUT        512u                    /* BLE send ring: the worst-case
+                                                 escaped frame (2 + 2*224 + 1
+                                                 = 451 B) plus a READY fits */
+#define BT_NOTIFY     20u                     /* one NUS notification (MTU 23) */
 #define MODE_KEY      0x524E5331u             /* "RNS1", bit0 RX mode, bit1 BLE */
 
 /* Mode 0 is the BK4819 FSKRX Bell 202 set-up (REG_58 0x3FC3, 1200/2200 Hz);
@@ -148,6 +156,8 @@ static bool     s_bt;
 static uint8_t  s_btrx[BT_RING];         /* bytes from the BLE receive handler */
 static volatile uint16_t s_bthead, s_bttail;
 static volatile bool s_btover;           /* ring overflow: resync at the next FEND */
+static uint8_t  s_btout[BT_OUT];         /* KISS bytes queued for the BLE host */
+static uint16_t s_botail, s_bohead;
 
 /* --------------------------------------------------------------- helpers */
 static const SerialFeature_t *serial(void)
@@ -236,15 +246,67 @@ static void bt_rx(const uint8_t *d, uint16_t n)
 }
 
 /* --------------------------------------------------------- KISS to host */
+/* BLE output goes into a ring drained one 20-byte notification per tick (see
+ * bt_out_drain): BT_Send() with a whole frame blocks tick() for as long as
+ * the controller takes to send all its notifications, and the FSKRX raw FIFO
+ * (32 words, ~200 ms) then overflows and the next RF fragment is lost. */
+static uint16_t bt_out_used(void)
+{
+    return (uint16_t)((s_bohead - s_botail) & (BT_OUT - 1u));
+}
+
+static uint16_t bt_out_room(void)
+{
+    return (uint16_t)(BT_OUT - 1u - bt_out_used());
+}
+
+static void bt_out_put(const uint8_t *b, unsigned n)
+{
+    while (n--) {
+        s_btout[s_bohead] = *b++;
+        s_bohead = (uint16_t)((s_bohead + 1u) & (BT_OUT - 1u));
+    }
+}
+
 static void out_write(const uint8_t *b, unsigned n)
 {
     if (s_bt) {
-        if (!BT_IsConnected() || BT_Send(b, (uint16_t)n) != 0)
+        if (!BT_IsConnected() || n > bt_out_room()) {
             s_wfail++;
+            return;
+        }
+        bt_out_put(b, n);
         return;
     }
     if (!s_ser || s_ser->write(b, (uint16_t)n) != n)
         s_wfail++;
+}
+
+/* One notification per tick: BT_Send() then waits only for that one
+ * notification's controller credit instead of the whole frame, and the tick
+ * keeps feeding the FSKRX FIFO and the air decoder between notifications.
+ * (A truly non-blocking send needs BT_SendStart(), which the app API does not
+ * export yet; one 20-byte chunk is the shortest wait BT_Send() can do.) */
+static void bt_out_drain(void)
+{
+    uint16_t used, n;
+
+    if (!s_bt || !BT_IsConnected())
+        return;
+    used = bt_out_used();
+    if (!used)
+        return;
+    n = (uint16_t)(BT_OUT - s_botail);       /* up to the ring's end */
+    if (n > BT_NOTIFY)
+        n = BT_NOTIFY;
+    if (n > used)
+        n = used;
+    if (BT_Send(&s_btout[s_botail], n) != 0) {
+        s_wfail++;
+        s_botail = s_bohead;             /* drop the rest; the host resyncs at FEND */
+        return;
+    }
+    s_botail = (uint16_t)((s_botail + n) & (BT_OUT - 1u));
 }
 
 static void kiss_ready(void)
@@ -258,6 +320,15 @@ static void kiss_ready(void)
 static void kiss_send(const uint8_t *d, unsigned n)
 {
     unsigned k = 0, i;
+    if (s_bt) {                          /* queue the whole frame or drop it */
+        unsigned need = 3u;              /* FEND, DATA, closing FEND */
+        for (i = 0; i < n; i++)
+            need += (d[i] == KISS_FEND || d[i] == KISS_FESC) ? 2u : 1u;
+        if (!BT_IsConnected() || need > bt_out_room()) {
+            s_wfail++;
+            return;
+        }
+    }
     s_esc[k++] = KISS_FEND;
     s_esc[k++] = KISS_DATA;
     for (i = 0; i < n; i++) {
@@ -766,6 +837,7 @@ static void enter(void)
     s_ser = serial();
     s_bthead = s_bttail = 0;
     s_btover = false;
+    s_botail = s_bohead = 0;
     s_last_rx = gAppsUptimeMs - 40u;     /* quiet before the first frame */
     if (s_bt) {
         s_claimed = false;
@@ -797,6 +869,7 @@ static void leave(void)
     s_ser = 0;
     s_claimed = false;
     s_bt = false;
+    s_botail = s_bohead = 0;
     FSKRX_Stop();
 }
 
@@ -815,6 +888,7 @@ static AppsResult_t key(KEY_Code_t k)
             uint8_t rm = s_rxmode;           /* kiss_reset reloads the saved mode: keep the one on screen */
             s_bthead = s_bttail = 0;
             s_btover = false;
+            s_botail = s_bohead = 0;
             kiss_reset();
             s_rxmode = rm;
             rx_arm();
@@ -1287,6 +1361,7 @@ static AppsResult_t tick(bool full)
         if (!BT_IsConnected()) {
             s_bthead = s_bttail = 0;
             s_btover = false;
+            s_botail = s_bohead = 0;
             kiss_reset();
             s_air = false;
             return APPS_STAY;
@@ -1335,6 +1410,7 @@ static AppsResult_t tick(bool full)
     win_tick();
     rx_patch();
     raw_stream();
+    bt_out_drain();                      /* one notification per tick, after RX */
     return APPS_STAY;
 }
 

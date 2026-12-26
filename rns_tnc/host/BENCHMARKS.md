@@ -441,14 +441,22 @@ half-duplex collision aid, not a measured radio requirement; `flow_control_timeo
 
 ### Code suggestions (for app/firmware, not flashed here)
 
-1. **App BLE output ring (highest priority)**: replace blocking `BT_Send()`
-   in `rns_tnc.c` `kiss_send()`/`kiss_ready()` with a small app output ring
-   (e.g. 512-768 B; current app RAM is ~730 B of the 1536 B budget) drained
-   from `tick()` using `BT_SendStart()` (or one 20 B notification per tick)
-   without waiting for credits. Then `FSKRX_Poll`/`raw_stream` runs during
-   BLE output and the next RF fragment is not lost. Keep a bounded ring and
-   report drops instead of blocking.
-2. **Firmware BLE coexistence**: add an app/firmware option to use a slower
+1. **App BLE output ring (applied in `rns_tnc.c`)**: `kiss_send()`/`kiss_ready()`
+   now queue into a 512 B `s_btout` ring (worst-case escaped 224 B frame is
+   451 B, plus 4 B READY = 455 B of the 511 B usable). Each tick drains at
+   most one 20-byte notification with `BT_Send()`, after `raw_stream()`, so
+   `FSKRX_Raw`/`FSKRX_Poll` keep running between notifications and the next RF
+   fragment is not lost to BLE output blocking. Frames are queued whole or
+   dropped whole (no partial frame in the KISS stream, `WFAIL` counted), the
+   ring is cleared on disconnect, and wrap-around is split at the ring end.
+   App RAM is 1349 B (data+bss) of 1536 B. `BT_SendStart()` is not in
+   `src/module/modules.def`, so a truly non-blocking send needs a firmware
+   API export; one 20-byte `BT_Send()` chunk is the shortest wait the export
+   allows (it can still wait for one credit if the controller is full).
+   Verified by host C test `validation/ble_ring_host.py` (gcc against the
+   firmware headers/stubs); hardware BLE RX re-bench is pending, and the
+   BLE/UHF coexistence loss in section 8 is separate from this blocking path.
+2. **Firmware BLE coexistence (still open)**: add an app/firmware option to use a slower
    BLE connection interval (e.g. 70-100 ms instead of 30-50/15 ms) while a
    radio RX app uses the serial link, and/or lower BLE TX power while
    receiving; test with `btmon`/connection update on the radio. Also avoid
@@ -465,3 +473,6 @@ half-duplex collision aid, not a measured radio requirement; `flow_control_timeo
 5. **Host-side**: keep `fragment_gap` for BLE/slow peers, use cable for
    RX-heavy tests, and use `fragment_frame` only for controlled bench
    comparisons; standard Reticulum/Sideband compatibility is unchanged.
+   The app output ring is included in `rns_tnc.c`; after a radio BLE re-bench
+   with a build that has the ring, update section 8's table if the RX
+   retention improves (the measured 0/20 UHF, 8/20 VHF numbers predate it).
