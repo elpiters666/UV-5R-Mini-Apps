@@ -12,8 +12,10 @@
 //          (x^6+x^5+x^2+x+1, start 0x3F): 2 bits part number, 6 bits RAN, 18 bits of a message that takes four frames
 //   CAC    300 bits after the LICH on a control channel (facts from DSD-FME, GPL): interleaved 12 x 25, two of 14 punctured,
 //          the same code, 171 bits + 4 tail: 8 bits SR, a 147-bit message (type in its first byte), CRC-16 (x^16+x^12+x^5+1)
-//   voice  four AMBE+2 frames of 72 bits after it, when the LICH says nothing is stolen
+//   voice  four AMBE+2 frames of 72 bits after it, or two when the LICH says a FACCH1 took the place of the others; on trunked traffic
+//          channels (RTCH) and conventional or direct ones (RDCH) alike
 #include "nxdn.h"
+#include "avoice.h"
 
 void *memset(void *to, int v, __SIZE_TYPE__ n);
 
@@ -38,12 +40,17 @@ typedef struct {
 	float    best, a, m, frac, ba, bm;           // frac: the symbol's time past sym_at, in samples
 	bool     on;
 	int8_t   last;                       // the level decided before
-	uint8_t  call, l0;                   // frames still in a call (the last LICH good), that LICH
+	uint8_t  call, l0;                   // frames still in a call (the last SACCH good), that LICH
 	bool     blind;                      // this frame was begun without its sync: a real one found meanwhile wins
 	uint32_t due;                        // in a call: where the next sync's last symbol is due
 	uint8_t  fr[48];
 	uint8_t  l3[9], mask;
-	uint16_t dec[176];
+	union {
+		uint16_t dec[176];           // viterbi's
+		int16_t  tab[256];           // AVOICE_Mend's
+	};
+	int8_t   soft[192];                  // the frame's symbols, 16 a level, still scrambled
+	AVoiceLast_t vlast;                  // of the voice frames before
 	uint8_t  sym[352], cac[22];
 } Rx_t;
 
@@ -143,7 +150,7 @@ static void viterbi(const uint8_t *sym, unsigned steps, uint8_t *out)
 	}
 }
 
-static void sacch(void)
+static bool sacch(void)                               // true: its checksum is right
 {
 	static const uint8_t PUNCT[12] = { 5, 11, 17, 23, 29, 35, 41, 47, 53, 59, 65, 71 };
 	uint8_t sym[72], d[5] = { 0 };
@@ -162,7 +169,7 @@ static void sacch(void)
 	viterbi(sym, 36, d);
 	if (!crc6_ok(d)) {
 		gNxdn.sacch_bad++;
-		return;
+		return false;
 	}
 	gNxdn.sacch_ok++;
 	unsigned sr = (unsigned)(d[0] >> 6), off = (3u - sr) * 18u;
@@ -182,6 +189,7 @@ static void sacch(void)
 		}
 		s->mask = 0;
 	}
+	return true;
 }
 
 static int crc16cac_ok(const uint8_t *d)          // 171 bits, the CRC last; DSD-FME's form (start 0xC3EE, then ^0xFFFF is 0)
@@ -263,21 +271,32 @@ static void frame(void)
 	}
 	gNxdn.lich_ok++;
 	s->l0 = l;
-	s->call = (l >> 6) ? 3u : 0u;                       // a traffic channel: up to three frames are stepped over
 	switch (l >> 6) {
-	case 0: gNxdn.rcch++; cac(); return;                // control channel (the base sends the long CAC)
+	case 0: s->call = 0; gNxdn.rcch++; cac(); return;                // control channel (the base sends the long CAC)
 	case 1: case 3: gNxdn.rtch++; break;
 	default: gNxdn.rdch++; break;
 	}
-	sacch();
-	if (((l >> 2) & 3u) == 3u && (l >> 6) != 2u) {      // nothing stolen: four voice frames
-		for (unsigned v = 0; v < 4u; v++) {
-			uint8_t b[9] = { 0 };
-			for (unsigned i = 0; i < 72u; i++)
-				put(b, i, bit(s->fr, 96u + v * 72u + i));
-			NXDN_Voice(b);
-			gNxdn.voice++;
+	// Only a frame whose SACCH is right makes a call or keeps it going: noise after the end of a call often passes as a LICH near
+	// the last one, and played on as voice. In a call up to three frames are stepped over, or taken with a bad SACCH.
+	if (!s->call)
+		s->vlast = (AVoiceLast_t){ 255, 0, 0 };
+	if (sacch())
+		s->call = 4;
+	else if (s->call)
+		s->call--;
+	if (!s->call || (l >> 4 & 1u))                      // (UDCH and idle frames have no voice)
+		return;
+	unsigned opt = l >> 2 & 3u;                         // four voice frames; 1: a FACCH1 in place of the first two, 2: of the last two
+	for (unsigned v = opt == 1u ? 2u : 0u; opt && v < (opt == 2u ? 2u : 4u); v++) {
+		uint8_t b[AVOICE_BITS];
+		int8_t y[36];
+		for (unsigned i = 0; i < 36u; i++) {             // the scrambler turns a symbol over by its first bit
+			unsigned k = 48u + v * 36u + i;
+			y[i] = (int8_t)(bit(SCRAMBLER, 2u * k) ? -s->soft[k] : s->soft[k]);
 		}
+		AVOICE_Mend(y, b, s->tab, &s->vlast);
+		NXDN_Voice(b);
+		gNxdn.voice++;
 	}
 }
 
@@ -308,6 +327,7 @@ static void symbol(void)
 	s->last = (int8_t)lv;
 	put(s->fr, 2u * k, (int)(d >> 1));
 	put(s->fr, 2u * k + 1u, (int)(d & 1u));
+	s->soft[k] = (int8_t)(x > 7.0f ? 112 : x < -7.0f ? -112 : (int)(x * 16.0f));
 	if (++s->nsym == 192u) {
 		s->on = false;
 		s->due = s->sym_at + 10u * SPS;                 // the next sync's last symbol
@@ -371,9 +391,15 @@ static void sample(int16_t in)
 	if (s->best > 0 && now - s->b_at >= SPS / 2u - 1u && !(near && off < (int32_t)w)) {   // past the peak (in a call: the window's end)
 		gNxdn.syncs++;
 		if (s->call && (int32_t)(s->b_at - s->due) >= -(int32_t)w && (int32_t)(s->b_at - s->due) <= (int32_t)w) {
-			s->a = 0.7f * s->a + 0.3f * s->ba;       // the levels followed so far are better than ten symbols'
-			s->m = 0.7f * s->m + 0.3f * s->bm;
 			bool weak = s->best <= 0.87f;
+			float da = s->a - s->ba, dm = s->m - s->bm, far = 0.4f * s->ba;
+			if (!weak && (da > far || da < -far || dm > far || dm < -far)) {
+				s->a = s->ba;                        // a gap in the signal took them away: this sync's own
+				s->m = s->bm;
+			} else {                                 // the levels followed so far are better than ten symbols'
+				s->a = 0.7f * s->a + 0.3f * s->ba;
+				s->m = 0.7f * s->m + 0.3f * s->bm;
+			}
 			begin(s->due);                           // and so is the timing
 			s->blind = weak;                         // a weak one: a strong one found meanwhile wins
 		} else {
@@ -395,10 +421,12 @@ void NXDN_Poll(void)
 {
 	if (!s)
 		return;
-	while (s->out != s->in) {
+	uint32_t to = s->in;                            // what is there now, not what comes meanwhile: a processor too slow for it
+	while (s->out != to) {                          // must still come back (DMR's hung until the watchdog restarted the radio)
 		if (s->in - s->out > RING) {
 			gNxdn.lost += s->in - s->out - RING / 2u;
-			s->out = s->in - RING / 2u;
+			to = s->in;
+			s->out = to - RING / 2u;
 			s->on = false;
 		}
 		sample(s->ring[s->out++ & (RING - 1u)]);
