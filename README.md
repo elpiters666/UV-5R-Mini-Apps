@@ -32,7 +32,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [NIGHT VISION](nightvision) | black background and crisp green text, with 100% active and 15% standby screen backlight; not optical night vision | Tools |
 | [NZ RPTRS](nzrptrs) | New Zealand repeaters, Auckland first: UP/DOWN step through them, each step tunes live with shift and tone | Tools |
 | [OK FREQS](okfreq) | Czech frequencies: calling, OK0 repeaters with shift and tone, shared channels, PMR446, air | Tools |
-| [PAGER](pager-decoder) | **Experimental: run on a radio, no real page heard yet.** POCSAG 512/1200/2400 and FLEX 1600/3200/6400 pages; POCSAG can use the chip's own modem without the wire, FLEX needs the receive-audio wire | Listen |
+| [PAGER](pager-decoder) | **Experimental: 0.6 is new and has not read a page on a radio yet.** POCSAG 512/1200/2400 through the radio chip's own modem, no wire; FLEX 1600/3200/6400 with the receive-audio wire. As modes too | Listen |
 | [REFLEX](reflex) | how fast are you | Games |
 | [RNS TNC](rns_tnc) | **Experimental; TX and cable/BLE links bench-tested; 1200/2200 RX with own 2x-sampling decoder and FX.25.** A KISS TNC for Reticulum: frequency, RX/TX counters and Reticulum logo on screen; MTU 224, no AX.25 header | Digital |
 | [SAT](sat) | FM satellites with the Doppler shift followed; receive only | Listen |
