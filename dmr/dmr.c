@@ -10,7 +10,8 @@
 // memory channels (so put the site's frequencies there), and remembers while it is open; a Tier III grant may also say it.
 // From the PC (radiomon `!app ...`; the radio does nothing else meanwhile):
 //   f F       listen on F (10 Hz units)                 x   stop            l SEC  decode that long (up to 40)     s  the totals
-// The screen says how the last voice came in: GOOD, FAIR or WEAK, and how many percent of its protected bits were wrong.
+// The screen says how long ago the last call in each slot was, and how the last voice came in: GOOD, FAIR or WEAK, and how many percent
+// of its protected bits were wrong.
 //   m         the text messages                         o   the voice on the speaker on / off (on at the start)
 //   p         voice frames to the PC as they come (@a slot, 72 bits in hex), on / off; never those of an encrypted call
 #define APP_VERSION "1.6"
@@ -849,9 +850,39 @@ static void vm_start(void)
 	s_vmode = true;
 }
 
+// the last call heard in each slot, and when
+static struct { uint32_t at, src, dst; bool any, group; } s_last[2];
+
+static void remember(void)
+{
+	for (unsigned t = 0; t < 2u; t++) {
+		const DmrSlot_t *o = &gDmr.t[t];
+		unsigned n = o->slot - 1u;
+		if (n > 1u || !o->voice)
+			continue;
+		if (o->known)
+			s_last[n].src = o->src, s_last[n].dst = o->dst, s_last[n].group = o->group;
+		else if (!s_last[n].any || ms() - s_last[n].at > 2000u)
+			s_last[n].src = 0;                           // another call, and not known yet whose
+		s_last[n].any = true;
+		s_last[n].at = ms();
+	}
+}
+
+static void ago(char *b, uint32_t at)
+{
+	int t = (int)((ms() - at) / 1000u);
+
+	b = Put(b, "  ");
+	if (t >= 3600)
+		b = Put(PutInt(b, t / 3600), " H "), t %= 3600;
+	Put(t < 60 && b[-2] != 'H' ? Put(PutInt(b, t), " SEC") : Put(PutInt(b, t / 60), " MIN"), " AGO");
+}
+
 // ---- on the radio ----
 static void enter(void)
 {
+	s_last[0].any = s_last[1].any = false;
 	s_on = s_run = s_scan = s_vmode = s_follow = false;
 	s_page = s_back = s_nmap = s_mapi = s_sys = 0;
 	s_followed = 0;
@@ -912,6 +943,7 @@ static AppsResult_t key(KEY_Code_t k)
 	} else if (k == KEY_UP || k == KEY_DOWN) {           // tune: the next channel or frequency step, as on the main screen
 		bool was = s_run && !s_scan && !s_follow;
 		stop();
+		s_last[0].any = s_last[1].any = false;
 		APP_Step(k == KEY_UP ? 1 : -1);
 		if (was)
 			start(gVfo.freq);
@@ -1051,10 +1083,20 @@ static void main_row(char *b, uint16_t *color)
 		break;
 	}
 	case 3: case 4: case 6: case 7: {
-		const DmrSlot_t *o = slot(s_row < 5u ? 1u : 2u);
+		unsigned n = s_row < 5u ? 0u : 1u;
+		bool who = s_row == 3u || s_row == 6u;
+		const DmrSlot_t *o = slot(n + 1u);
+		if (s_last[n].any && !(s_run && o && (o->voice || (who && o->known)))) {   // no call now: the last one
+			*color = COLOR_DIM;
+			if (!who)
+				ago(b, s_last[n].at);
+			else if (s_last[n].src)
+				PutInt(Put(PutInt(Put(b, s_last[n].group ? "TG " : "TO "), (int)s_last[n].dst), " FROM "), (int)s_last[n].src);
+			break;
+		}
 		if (!s_run || !o || !o->known)
 			break;
-		if (s_row == 3u || s_row == 6u)
+		if (who)
 			PutInt(Put(b, "  FROM "), (int)o->src);
 		else {
 			unsigned i = 2;
@@ -1094,6 +1136,7 @@ static AppsResult_t tick(bool full)
 		sound();
 		sound_end();
 		harvest();
+		remember();
 		if (gDmr.sys)
 			s_sys = gDmr.sys;
 		if (s_scan)
