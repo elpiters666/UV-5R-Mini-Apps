@@ -21,7 +21,7 @@
  *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time, the receive mode
  *             (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (the GPS serial link on/off), FORMAT ($GPS or NMEA) and
  *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows;
- *             the list screen shows Callsign:xxxx and under it the latest BLE position (DDMM.mmN/DDDMM.mmW) and
+ *             the list screen shows Callsign: xxxx (yellow) and under it the latest BLE position (DDMM.mmN/DDDMM.mmW) and
  *             its age together in blue. Kept with the radio's settings.
  *
  *   Messages  2 : who to, the text, SEND, and the last messages to us. One to us opens by itself (unless something is being
@@ -666,12 +666,12 @@ static void draw_list(void)
 		               on ? COLOR_TEXT : r < s_n && for_me(&e->h) ? COLOR_WARN : COLOR_TEXT, bg, 21);
 		ST7735S_FillRect(0, (uint8_t)(LIST_Y(r) + 9u), LCD_WIDTH, 2, bg);
 	}
-	o = put(b, "Callsign:");
+	o = put(b, "Callsign: ");
 	if (s_c.call[0])
 		(void)APRS_CallText(o, &s_c);
 	else
 		put(o, "NOT SET");
-	line(106, b, COLOR_TEXT);
+	line(106, b, COLOR_WARN);
 	if (s_say_ms)
 		bottom("");                 /* the message said by the app, over the position line for a moment */
 	else if (unread()) {
