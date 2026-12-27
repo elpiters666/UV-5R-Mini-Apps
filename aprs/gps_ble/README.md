@@ -5,7 +5,7 @@ is open or running as `MODULATION = APRS`. The phone connects only for a short b
 The position is kept in RAM for the next beacon (and for distance calculations); the static `LAT`/`LON` in the app
 settings stays the flash default unless **SAVE POS** is on.
 
-Settings (`*` in the APRS app, eight rows at a time with the latest BLE position shown under them):
+Settings (`*` in the APRS app, eight rows at a time; the list screen shows the latest BLE position in blue, next to its age):
 
 | Row | Values | What |
 |---|---|---|
@@ -42,8 +42,10 @@ AR 430.930 (ENACOM), EU 432.500 (IARU R1), JP 431.040, AU 439.100, NZ 432.575. C
    | RX (phone writes to the radio) | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` |
    | TX (radio notifies, not needed here) | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` |
 
-3. When a fix is accepted the app list bottom line shows the call sign followed by `GPS <age>` (for example
-   `N0CALL-1 GPS 3M`). Until then the static `LAT`/`LON` from the settings is used.
+3. When a fix is accepted the app list shows the call sign at the bottom, and a blue line under the stations with
+   our position and its age together (for example `DDMM.mmN/DDDMM.mmW 3M`, DDMM.mmN/DDDMM.mmW without the leading zero
+   of the longitude; the 5x7 font has no degree sign and 21 columns hold both). Until then the static `LAT`/`LON` from
+   the settings is used.
 
 ## Payload
 

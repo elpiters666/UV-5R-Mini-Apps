@@ -20,8 +20,9 @@
  *             The rows: FREQ, REGION, call sign (keypad letters, ui/textentry.h: 2 = A B C 2 ..., F numbers), SSID,
  *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time, the receive mode
  *             (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (the GPS serial link on/off), FORMAT ($GPS or NMEA) and
- *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows
- *             and shows the latest BLE position under them. Kept with the radio's settings.
+ *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows;
+ *             the list screen shows the latest BLE position (DDMM.mmN/DDDMM.mmW) and its age together in blue
+ *             under the stations. Kept with the radio's settings.
  *
  *   Messages  2 : who to, the text, SEND, and the last messages to us. One to us opens by itself (unless something is being
  *             typed or set), MENU answers it. Numbered messages to us are acknowledged; ours carry a number, and the
@@ -670,11 +671,20 @@ static void draw_list(void)
 		bottom(b);
 	} else {
 		o = APRS_CallText(b, &s_c);
-		if (s_gps_ok) {
-			o = put(o, " GPS ");
-			age_text(o, gAppsUptimeMs - s_gps_ms);
-		}
 		bottom(b);
+	}
+	if (s_gps_ok) {                      /* our BLE position and its age, next to each other */
+		char l[12], *le = APRS_LonText(l, s_gps_lon), *ls = l;
+
+		o = APRS_LatText(b, s_gps_lat);
+		*o++ = '/';
+		if (*ls == '0')              /* DDDMM.mmW at 100 and up: the leading zero of DDD stays off */
+			ls++;
+		o = put(o, ls);
+		if (le - ls <= 8)
+			*o++ = ' ';
+		age_text(o, gAppsUptimeMs - s_gps_ms);
+		line(106, b, COLOR_INFO);
 	}
 }
 
@@ -905,14 +915,6 @@ static void draw_set(void)
 			set_value(o, r);
 		ST7735S_FillRect(0, y, LCD_WIDTH, 11, bg);
 		UI_PrintString(b, 2, (uint8_t)(y + 2u), fg, bg, 1);
-	}
-	if (s_gps_ok) {                      /* the latest BLE position, under the rows */
-		char p[24], *q = APRS_LatText(p, s_gps_lat);
-
-		*q++ = ' ';
-		q = APRS_LonText(q, s_gps_lon);
-		*q = 0;
-		line(106, p, COLOR_INFO);
 	}
 	if (s_view != V_EDIT)
 		bottom("MENU PICK  EXIT DONE");
