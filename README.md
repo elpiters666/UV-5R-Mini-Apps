@@ -16,7 +16,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [BREAKOUT](breakout) | a game | Games |
 | [CALC](calc) | a calculator | Tools |
 | [CW BEACON](cwbeacon) | a line of Morse, once or every few minutes | Digital |
-| [DMR](dmr) | **Experimental, not yet tried on a radio.** Both time slots: colour code, talkgroup, who talks, and the voice; text messages and trunked systems; receive only; needs the receive-audio wire | Listen |
+| [DMR](dmr) | **Experimental: real calls read on one radio, weak ones still hard to understand.** Both time slots: color code, talkgroup, who talks, and the voice; text messages and trunked systems; receive only; needs the receive-audio wire | Listen |
 | [DODGE](dodge) | a game | Games |
 | [GLASS](glass) | hundreds of MHz on one screen; receive only | Listen |
 | [LEVEL](level) | signal levels, to compare antennas | Tools |
