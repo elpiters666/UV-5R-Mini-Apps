@@ -17,9 +17,9 @@
 //   o         the voice on the speaker on / off (on at the start)
 // On the radio: 3 follows the strongest control channel the scan found; 9 switches 48 / 96.
 // On the radio: 1 scans the memory channels round and round, 2 sweeps 450-470 MHz, EXIT stops a scan.
-#define APP_VERSION "1.6"
+#define APP_VERSION "1.9"
 #define APP_MODES "NXDN48,NXDN96"                        // MODULATION offers both (system 1.0.16): gAppModeIdx says which
-#define APP_NEEDS "gAppModeIdx"                          // (and APP_ModeSay, who talks, from 1.0.12)
+#define APP_NEEDS "SYS_Feature"                          // the kept wire volume (and who talks: APP_ModeSay, 1.0.12)
 #include "app/userapp.h"
 #include "app/monitor.h"
 #include "bsp/ac695n.h"
@@ -30,6 +30,7 @@
 #include "store/channels.h"
 #include "nxdn.h"
 #include "avoice.h"
+#include "wirevol.h"
 
 void *malloc(size_t n);
 void free(void *p);
@@ -147,7 +148,7 @@ static void listen(uint32_t f)
 	hear(f);
 	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));
 	BK4819_WriteRegister(0x43, gNxdn96 ? 0x3028 : 0x4048);   // narrow for NXDN48 (about 4 kHz), wide for NXDN96 (BK4819_SetFilterBandwidth)
-	BK4819_WriteRegister(0x48, 0xB3B0);                  // the chip's own sound down (its DAC gain 0): the raw signal hardly heard,
+	wv_set();                                            // the chip's own sound down, to the level of keys 7 and 8 (wirevol.h)
 }                                                        // the decoded voice over it; the wire still decodes
 
 static void quiet(void)
@@ -913,9 +914,7 @@ static void vm_regs(void)                                // the receive filters 
 		BK4819_WriteRegister(0x2B, (uint16_t)(r | 0x0700u));
 	if (BK4819_ReadRegister(0x43) != (gNxdn96 ? 0x3028u : 0x4048u))
 		BK4819_WriteRegister(0x43, gNxdn96 ? 0x3028 : 0x4048);
-	r = BK4819_ReadRegister(0x48);
-	if (r & 0xFu)
-		BK4819_WriteRegister(0x48, (uint16_t)(r & ~0xFu));
+	wv_set();
 }
 
 // The wire hears what the chip's audio output gives, and the squelch mutes that: a digital signal sounds like noise to it, so it closed
@@ -1016,6 +1015,7 @@ static void vm_start(void)
 
 static void enter(void)
 {
+	wv_load("NXDN");
 	if (gAppMode) {                                       // as the main screen's mode
 		vm_start();
 		return;
@@ -1049,6 +1049,7 @@ static void leave(void)
 			vm_end();
 		return;
 	}
+	wv_save();
 	live(false);
 	gMonApp = 0;
 	quiet();
@@ -1091,6 +1092,8 @@ static void live(bool on)                               // MENU: listening on th
 
 static AppsResult_t key(KEY_Code_t k)
 {
+	if (wv_key(k, s_on))
+		return APPS_STAY;
 	if (k == KEY_ACT_EXIT && s_run) {
 		live(false);
 		return APPS_STAY;
@@ -1183,7 +1186,7 @@ static AppsResult_t tick(bool full)
 		case 0: Put(b, s_mode == 3u ? "TRUNK" : s_mode == 1u ? "SCAN: CHANNELS" : "SWEEP 450-470"); break;
 		case 1: Put(PutInt(Put(fq(b, s_now), " "), s_dbm), " DBM"); break;
 		case 2: PutInt(Put(b, "NXDN HEARD ON "), s_nh); break;
-		case 9: Put(b, "EXIT STOPS"); break;
+		case 9: PutInt(Put(b, "EXIT STOPS  7/8WIRE "), s_wv); break;
 		default:
 			if (s_mode == 3u) {
 				if (s_row == 2u + 1u) {
@@ -1213,7 +1216,7 @@ static AppsResult_t tick(bool full)
 	case 5: PutInt(Put(b, "FROM "), gNxdn.src); break;
 	case 6: PutInt(Put(b, "TO "), gNxdn.dst); break;
 	case 7: PutInt(Put(PutInt(Put(b, "DBM "), dbm()), " MISSED "), (int)s_miss); break;
-	case 8: Put(b, gNxdnInvert ? "* LEVELS: FLIPPED" : "* LEVELS: NORMAL"); break;
+	case 8: PutInt(Put(Put(b, gNxdnInvert ? "*FLIPPED" : "*NORMAL"), "  7/8WIRE "), s_wv); break;
 	case 9: Put(b, gNxdn96 ? "9:96 1SCAN 2SWP 3TRK" : "9:48 1SCAN 2SWP 3TRK"); break;
 	}
 	Print(s_row, b, s_row < 7u ? COLOR_TEXT : COLOR_DIM);
@@ -1221,4 +1224,4 @@ static AppsResult_t tick(bool full)
 	return APPS_STAY;
 }
 
-USER_APP_RX("NXDN", enter, key, tick, leave, "MENU  LISTEN/STOP\nUP/DN  TUNE\n1  SCAN CHANNELS\n2  SWEEP 450-470\n3  FOLLOW CALLS\n9  96/48\n*  FLIP LEVELS\nEXIT  STOP/LEAVE");
+USER_APP_RX("NXDN", enter, key, tick, leave, "MENU  LISTEN/STOP\nUP/DN  TUNE\n1  SCAN CHANNELS\n2  SWEEP 450-470\n3  FOLLOW CALLS\n9  96/48\n7/8  WIRE VOLUME\n*  FLIP LEVELS\nEXIT  STOP/LEAVE");

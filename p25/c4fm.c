@@ -612,8 +612,13 @@ void C4FM_Poll(void)
 		return;
 	uint32_t to = s->in;                            // what is there now, not what comes meanwhile: a processor too slow for it
 	while (s->out != to) {                          // must still come back (it hung until the watchdog restarted the radio)
-		if (s->in - s->out > RING) {
-			gC4fm.lost += s->in - s->out - RING / 2u;
+		// A main loop held up for longer than the ring: what was overwritten is read as it is now, a few ms of nonsense, and the
+		// place in the call is kept. Only far behind it starts afresh (a turn of 90 ms every time used to leave no voice at all).
+		uint32_t behind = s->in - s->out;
+		if (behind > RING)
+			gC4fm.lost++;
+		if (behind > 3u * RING) {
+			gC4fm.lost += behind - RING / 2u;
 			to = s->in;
 			s->out = to - RING / 2u;
 			s->on = false;

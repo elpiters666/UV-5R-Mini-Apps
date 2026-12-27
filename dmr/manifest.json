@@ -1,7 +1,7 @@
 {
   "name": "DMR",
   "title": "DMR (experimental)",
-  "version": "1.6",
+  "version": "1.9",
   "category": "Listen",
   "description": "Experimental: real DMR calls have been read on one radio; a weak call is hard to understand, and the screen says how well the voice comes in. DMR from the receive-audio wire: the colour code, and in each of the two time slots who talks to which talkgroup and the name they send, with the voice on the speaker; text messages; follows the calls of Tier III, Capacity Plus and Connect Plus trunked systems (tried on a PC only). Scans the memory channels and stays where someone talks. Encrypted calls and data are marked and stay unread. Receive only. Or set MODULATION to DMR and the main screen plays DMR voice on its frequency.",
   "sources": [
@@ -18,11 +18,12 @@
     "mbe_sys.h",
     "mbelib.h",
     "mbelib_const.h",
-    "ambe3600x2450_const.h"
+    "ambe3600x2450_const.h",
+    "wirevol.h"
   ],
   "picture": "dmr.png",
-  "needs": "APP_ModeSay",
+  "needs": "SYS_Feature",
   "warning": "Experimental: real DMR calls have been read on one radio. A weak call is still hard to understand.",
-  "news": "Weak signals read much better and cut out less; clearer voice, less muffled and robotic, at an even loudness; A weak idle channel stays silent (it sounded like jumbled speech); No more restart with Bluetooth off; steadier voice, and still clear in a long call; the squelch no longer cuts a call",
+  "news": "7 and 8 set how loud the receiver goes onto the wire, 1 to 9, kept, and MODULATION plays at it too; Test: the bottom line shows why the voice cuts (BAD, CUT, GAP, L); a busy moment of the radio cuts out less; Weak signals read much better and cut out less; clearer voice, less muffled and robotic, at an even loudness; A weak idle channel stays silent (it sounded like jumbled speech); No more restart with Bluetooth off; steadier voice, and still clear in a long call; the squelch no longer cuts a call",
   "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)"
 }

@@ -1,7 +1,7 @@
 {
   "name": "P25",
   "title": "P25",
-  "version": "1.6",
+  "version": "1.9",
   "category": "Listen",
   "description": "P25 Phase 1 from the receive-audio wire: finds control channels, shows the site and its calls, follows each call to its voice channel and plays the voice on the speaker, with the talkgroup and who talks on the screen. Encrypted calls are marked and stay silent. Receive only. Or set MODULATION to P25 and the main screen plays P25 voice on its frequency.",
   "sources": [
@@ -20,10 +20,11 @@
     "mbelib_const.h",
     "imbe7200x4400_const.h",
     "ecc_const.h",
-    "systems.h"
+    "systems.h",
+    "wirevol.h"
   ],
-  "needs": "APP_ModeSay",
-  "news": "Clearer voice at an even loudness; Voice without gaps, and still clear in a long call; following a call no longer stops every second; the squelch no longer cuts a call",
+  "needs": "SYS_Feature",
+  "news": "7 and 8 set how loud the receiver goes onto the wire, 1 to 9, kept, and MODULATION plays at it too; A busy moment of the radio cuts the voice less; Clearer voice at an even loudness; Voice without gaps, and still clear in a long call; following a call no longer stops every second; the squelch no longer cuts a call",
   "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)",
   "picture": "p25.png"
 }

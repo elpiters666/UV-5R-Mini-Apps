@@ -1,0 +1,23 @@
+{
+  "name": "M17",
+  "title": "M17",
+  "version": "1.1",
+  "category": "Listen",
+  "description": "M17 voice from the receive-audio wire, on the speaker. The open mode made by hams, with its free voice coder at 3200 and 1600 bit/s; shows who calls whom. Encrypted calls stay silent. Receive only. MENU listens, 1 scans the memory channels and stays on a call. Or set MODULATION to M17 and the main screen plays it on its frequency.",
+  "sources": [
+    "m17.c",
+    "dvapp.h",
+    "dv.h",
+    "mode.h",
+    "m17rx.c",
+    "dvrx.c",
+    "dvfec.c",
+    "codec2.c",
+    "mbe_sys.h",
+    "wirevol.h"
+  ],
+  "needs": "SYS_Feature",
+  "news": "New",
+  "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)",
+  "picture": "m17.png"
+}
