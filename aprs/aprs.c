@@ -1,7 +1,8 @@
 /* Open-UV5R-Mini: APRS (ENABLE_APP_APRS, Sean asked 2026-11-27): MENU -> APPS -> APRS.
  *
  * While open, the selected side listens on the APRS frequency (`REGION` setting, or the radio's REGION item when
- * AUTO: 144.390 MHz US, 144.800 EU/UK, 145.175 AU; presets for NZ, AR/UY, BR, JP, CN, KR and TH; or a typed FREQ);
+ * AUTO: 144.390 MHz US, 144.800 EU/UK, 145.175 AU; VHF presets for the main countries by ISO 3166-1 alpha-2 code,
+ * with the UHF channel of AR, EU, JP, AU and NZ when there is one; or a typed FREQ);
  * the VFO is put back when it closes, and nothing is saved meanwhile (APP_HoldSaves).
  *
  *   Receive   through the BK4819's FSK modem (radio/fskrx.c, experimental, not tried on a radio yet). Heard
@@ -12,12 +13,15 @@
  *             bug), through the normal transmit checks (TX lock: only where the radio may transmit). With BEACON set,
  *             it is also sent every 10, 20 or 30 minutes while the app is open.
  *   Settings  * : MENU picks a row, UP/DOWN change it (call sign, position and frequency are typed), MENU keeps it,
- *             EXIT puts it back. FREQ is typed in MHz (none: AUTO, the radio's region); REGION chooses AUTO or a
- *             standard 2 m APRS frequency (US/CA, EU/UK, AU, NZ, AR/UY, BR, JP, CN, KR, TH), and CUSTOM when FREQ was
- *             typed to something else. The frequency is kept in the app's own flash.
+ *             EXIT puts it back. FREQ is typed in MHz (none: AUTO, the radio's region); REGION chooses AUTO or an
+ *             APRS frequency template labelled with its ISO 3166-1 code (VHF for the main countries; UHF for AR,
+ *             EU, JP, AU and NZ), and CUSTOM when FREQ was typed to something else. The frequency is kept in the
+ *             app's own flash, as are the BLE, FORMAT and SAVE POS options (OPT_KEY).
  *             The rows: FREQ, REGION, call sign (keypad letters, ui/textentry.h: 2 = A B C 2 ..., F numbers), SSID,
- *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time and the receive mode
- *             (1200/2200 Bell 202 or 1200/2400 FFSK). Kept with the radio's settings.
+ *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time, the receive mode
+ *             (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (the GPS serial link on/off), FORMAT ($GPS or NMEA) and
+ *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows
+ *             and shows the latest BLE position under them. Kept with the radio's settings.
  *
  *   Messages  2 : who to, the text, SEND, and the last messages to us. One to us opens by itself (unless something is being
  *             typed or set), MENU answers it. Numbered messages to us are acknowledged; ours carry a number, and the
@@ -31,9 +35,11 @@
  * Timed beacons and acknowledgements wait until nobody else is on the channel (RADIO_Carrier).
  *
  *   GPS       while the app is open or running as the MODULATION=APRS mode it also advertises the firmware's BLE serial
- *             link (Nordic UART Service). A paired phone connects, writes "$GPS,<lat>,<lon>\n" (signed decimal
- *             degrees) or an NMEA $GPRMC/$GPGGA line with a fix, and disconnects. The fix is kept in RAM (1/100
- *             minute) and used for beacons and distances; LAT/LON in the settings stay the static flash default.
+ *             link (Nordic UART Service), unless BLE is OFF in the settings. A paired phone connects, writes
+ *             "$GPS,<lat>,<lon>\n" (signed decimal degrees) or an NMEA $GPRMC/$GPGGA line with a fix, and disconnects;
+ *             FORMAT chooses which of the two is accepted. The fix is kept in RAM (1/100 minute) and used for beacons
+ *             and distances; with SAVE POS on it also becomes the LAT/LON setting, otherwise those stay the static
+ *             flash default.
  *
  * Keys on the list: UP/DOWN pick, MENU the station's details, 1 beacon, 2 messages, 0 the other receive mode, * settings,
  * EXIT back. */
@@ -69,30 +75,69 @@ typedef struct {
 } Heard_t;
 
 enum { V_LIST, V_DETAIL, V_MSG, V_READ, V_TYPE, V_SET, V_EDIT };   /* V_TYPE: a field of V_MSG */
-enum { S_FREQ, S_REGION, S_CALL, S_SSID, S_ICON, S_LAT, S_LON, S_BEACON, S_MODE, S_N };
+enum { S_FREQ, S_REGION, S_CALL, S_SSID, S_ICON, S_LAT, S_LON, S_BEACON, S_MODE,
+       S_BLE, S_FMT, S_SAVPOS, S_N };
 #define FREQ_KEY   0x46525031u          /* the tag of the kept frequency */
+#define OPT_KEY    0x4F505431u          /* the tag of the app options (bit set below) */
+#define REGION_KEY 0x52454731u          /* the tag of the chosen REGION template index */
+#define OPT_BLE    0x01u                /* 1: BLE serial link for GPS fixes on */
+#define OPT_NMEA   0x02u                /* 1: NMEA $GPRMC/$GPGGA instead of $GPS */
+#define OPT_SAVEPOS 0x04u               /* 1: a BLE fix updates the LAT/LON setting */
 
-/* Standard 2 m APRS frequencies. AUTO follows the radio's REGION item (US 144.390,
- * AU 145.175, else 144.800). US: North America; EU: Europe/UK/Africa/Middle East;
- * AR: Argentina/Uruguay/Paraguay; JP: 1200 baud. Kept as the frequency in FREQ_KEY. */
-enum { R_AUTO, R_US, R_EU, R_AU, R_NZ, R_AR, R_BR, R_JP, R_CN, R_KR, R_TH, R_N };
-static const struct { const char *label; uint32_t freq; } REGIONS[R_N] = {
-	{ "AUTO",       0u },
-	{ "US 144.390", 14439000u },
-	{ "EU 144.800", 14480000u },
-	{ "AU 145.175", 14517500u },
-	{ "NZ 144.575", 14457500u },
-	{ "AR 144.930", 14493000u },
-	{ "BR 145.570", 14557000u },
-	{ "JP 144.660", 14466000u },
-	{ "CN 144.640", 14464000u },
-	{ "KR 144.620", 14462000u },
-	{ "TH 145.525", 14552500u },
+/* APRS frequency templates, ISO 3166-1 alpha-2 country code and band. AUTO follows the
+ * radio's REGION item (US 144.390, AU 145.175, else 144.800). VHF: aprs.world's 2026
+ * country table (144.390 Americas, 144.800 IARU R1, national channels of R3 and UY/PY
+ * 144.930, BR 145.570; AR per ENACOM 144.390 VHF and 430.930 UHF); PE and BO have no
+ * listed channel and use the Region 2 default 144.390. UHF where a national channel
+ * exists: IARU R1 432.500 (EU), IARU R1 432.500 also NL after 430.5125 was phased out,
+ * JARL 431.040 (JP), 439.100 (AU), 432.575 (NZ) and ENACOM 430.930 (AR). Kept as the
+ * frequency in FREQ_KEY. */
+enum { R_AUTO };
+static const struct { const char *iso, *label; uint32_t freq; } REGIONS[] = {
+	{ "AUTO", "AUTO",       0u },
+	/* VHF, 2 m */
+	{ "US",   "US 144.390", 14439000u },
+	{ "CA",   "CA 144.390", 14439000u },
+	{ "MX",   "MX 144.390", 14439000u },
+	{ "AR",   "AR 144.390", 14439000u },
+	{ "BO",   "BO 144.390", 14439000u },      /* Region 2 default, not listed separately */
+	{ "BR",   "BR 145.570", 14557000u },
+	{ "CL",   "CL 144.390", 14439000u },
+	{ "CO",   "CO 144.390", 14439000u },
+	{ "PE",   "PE 144.390", 14439000u },      /* Region 2 default, not listed separately */
+	{ "PY",   "PY 144.930", 14493000u },
+	{ "UY",   "UY 144.930", 14493000u },
+	{ "GB",   "GB 144.800", 14480000u },
+	{ "DE",   "DE 144.800", 14480000u },
+	{ "FR",   "FR 144.800", 14480000u },
+	{ "ES",   "ES 144.800", 14480000u },
+	{ "IT",   "IT 144.800", 14480000u },
+	{ "NL",   "NL 144.800", 14480000u },
+	{ "PL",   "PL 144.800", 14480000u },
+	{ "RU",   "RU 144.800", 14480000u },
+	{ "ZA",   "ZA 144.800", 14480000u },
+	{ "JP",   "JP 144.660", 14466000u },
+	{ "CN",   "CN 144.640", 14464000u },
+	{ "KR",   "KR 144.620", 14462000u },
+	{ "TH",   "TH 145.525", 14552500u },
+	{ "AU",   "AU 145.175", 14517500u },
+	{ "NZ",   "NZ 144.575", 14457500u },
+	/* UHF, 70 cm, where there is a channel */
+	{ "AR",   "AR 430.930", 43093000u },
+	{ "EU",   "EU 432.500", 43250000u },
+	{ "JP",   "JP 431.040", 43104000u },
+	{ "AU",   "AU 439.100", 43910000u },
+	{ "NZ",   "NZ 432.575", 43257500u },
 };
+#define R_N ((uint8_t)(sizeof REGIONS / sizeof REGIONS[0]))
 
 static AprsConf_t s_c;
+static uint8_t    s_opt = OPT_BLE, s_opt_kept = OPT_BLE;  /* OPT_* app options, kept in OPT_KEY */
+static bool       s_gps_link;            /* BT_Init(gps_rx_cb) has the serial link */
 static uint32_t   s_freq, s_freq_kept;   /* 10 Hz units, 0: the region's */
+static uint8_t    s_region, s_region_kept;  /* chosen REGIONS index (R_AUTO) or 0xFF custom */
 static uint32_t   s_old_freq;            /* the FREQ before editing the REGION row */
+static uint8_t    s_old_region;          /* the REGION index before editing it */
 static uint8_t    s_old;                 /* a choice row's value before UP/DOWN, for EXIT */
 static Vfo_t      s_vfo_was;
 static Heard_t    s_heard[HEARD_N];
@@ -146,14 +191,19 @@ static bool     s_gps_ok;                /* a BLE fix is in RAM */
 static int32_t  s_gps_lat, s_gps_lon;    /* 1/100 minute */
 static uint32_t s_gps_ms;                /* gAppsUptimeMs of the last fix */
 
-static uint8_t region_of_freq(void)       /* R_AUTO, a REGIONS index, or 0xFF custom */
+static uint8_t region_from_freq(uint32_t f)   /* R_AUTO, a REGIONS index, or 0xFF custom */
 {
-	if (!s_freq)
+	if (!f)
 		return R_AUTO;
 	for (unsigned i = 1; i < R_N; i++)
-		if (REGIONS[i].freq == s_freq)
+		if (REGIONS[i].freq == f)
 			return (uint8_t)i;
 	return 0xFFu;
+}
+
+static uint8_t region_of_freq(void)       /* the chosen template, kept when frequencies repeat */
+{
+	return s_region;
 }
 
 static uint32_t aprs_freq(void)          /* 10 Hz units */
@@ -180,7 +230,9 @@ static bool miles(void)
 
 	if (r == 0xFFu)                      /* a typed frequency: the radio's region decides */
 		return TXLOCK_Region() == REGION_US;
-	return r == R_AUTO ? TXLOCK_Region() == REGION_US : r == R_US;
+	if (r == R_AUTO)
+		return TXLOCK_Region() == REGION_US;
+	return REGIONS[r].iso[0] == 'U' && REGIONS[r].iso[1] == 'S' && !REGIONS[r].iso[2];
 }
 
 static uint32_t every_ms(void) { return (uint32_t)s_c.every * 600000u; }
@@ -346,16 +398,16 @@ static void gps_field_end(void)
 
 static void gps_line_end(void)
 {
-	bool ok = false;
+	bool ok = false, nmea = (s_opt & OPT_NMEA) != 0;
 	int32_t lat = 0, lon = 0;
 
 	if (s_gps_type == 1u) {
-		if (s_gps_haslat && s_gps_haslon) {
+		if (!nmea && s_gps_haslat && s_gps_haslon) {
 			lat = s_gps_flat;
 			lon = s_gps_flon;
 			ok = true;
 		}
-	} else if (s_gps_type == 2u || s_gps_type == 3u) {
+	} else if ((s_gps_type == 2u || s_gps_type == 3u) && nmea) {
 		bool fix = s_gps_type == 2u ? s_gps_stat == 'A' : s_gps_fq >= '1' && s_gps_fq <= '8';
 
 		if (fix && s_gps_haslat && s_gps_haslon
@@ -370,6 +422,10 @@ static void gps_line_end(void)
 		s_gps_lon = lon;
 		s_gps_ms = gAppsUptimeMs;
 		s_gps_ok = true;
+		if (s_opt & OPT_SAVEPOS) {       /* copy the fix into the LAT/LON settings */
+			s_c.lat = lat;
+			s_c.lon = lon;
+		}
 		if (s_vmode)
 			say("GPS UPDATED");      /* on the main screen: the mode has no list to show the age */
 		else
@@ -453,7 +509,16 @@ static void gps_poll(void)
 {
 	if (!BT_IsAvailable())
 		return;
+	if (!(s_opt & OPT_BLE)) {            /* BLE off in the settings: no serial link, no fixes */
+		if (s_gps_link) {
+			BT_Init(0);
+			s_gps_link = false;
+			gps_clear();
+		}
+		return;
+	}
 	BT_Init(gps_rx_cb);                  /* also re-takes the handler from the core monitor */
+	s_gps_link = true;
 	if (s_gps_ovf)
 		gps_clear();
 	while (s_gps_t != s_gps_h) {
@@ -464,7 +529,7 @@ static void gps_poll(void)
 	}
 	/* A "$GPS,lat,lon" without the trailing newline (an intent client): commit once the line has gone idle. */
 	if (s_gps_line && s_gps_type == 1u && s_gps_field >= 2u && s_gps_fln
-	    && gAppsUptimeMs - s_gps_rx_ms >= 200u) {
+	    && !(s_opt & OPT_NMEA) && gAppsUptimeMs - s_gps_rx_ms >= 200u) {
 		gps_field_end();
 		gps_line_end();
 	}
@@ -474,6 +539,7 @@ static void gps_stop(void)
 {
 	if (BT_IsAvailable())
 		BT_Init(0);
+	s_gps_link = false;
 	gps_clear();
 }
 
@@ -763,6 +829,9 @@ static void set_value(char *o, unsigned row)
 	case S_LAT:    APRS_LatText(o, s_c.lat); break;
 	case S_LON:    APRS_LonText(o, s_c.lon); break;
 	case S_BEACON: put(o, EVERY_NAME[s_c.every & 3u]); break;
+	case S_BLE:    put(o, (s_opt & OPT_BLE) ? "ON" : "OFF"); break;
+	case S_FMT:    put(o, (s_opt & OPT_NMEA) ? "NMEA" : "$GPS"); break;
+	case S_SAVPOS: put(o, (s_opt & OPT_SAVEPOS) ? "YES" : "NO"); break;
 	default:       put(o, MODE_NAME[s_mode]); break;
 	}
 }
@@ -806,17 +875,29 @@ static void edit_value(char *o, unsigned row)
 	}
 }
 
+#define SET_ROWS 8u
 static void draw_set(void)
 {
-	static const char *const LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "ICON", "LAT", "LON", "BEACON", "RX MODE" };
+	static const char *const LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "ICON", "LAT", "LON", "BEACON", "RX MODE",
+	                                        "BLE", "FORMAT", "SAVEPOS" };
+	static uint8_t top;
 
 	title();                             /* the frequency in the title follows FREQ/REGION edits */
-	for (unsigned r = 0; r < S_N; r++) {
-		char b[24], *o = put(b, LABEL[r]);
-		uint16_t bg = r != s_row ? COLOR_BG : s_view == V_EDIT ? COLOR_WARN : COLOR_ACCENT;
-		uint16_t fg = r == s_row && s_view == V_EDIT ? COLOR_BG : COLOR_TEXT;
-		uint8_t y = (uint8_t)(15u + 11u * r);
+	if (s_row < top)
+		top = s_row;
+	else if (s_row >= (unsigned)top + SET_ROWS)
+		top = (uint8_t)(s_row - SET_ROWS + 1u);
+	for (unsigned i = 0; i < SET_ROWS; i++) {
+		unsigned r = (unsigned)top + i;
+		char b[24], *o;
+		uint16_t bg, fg;
+		uint8_t y = (uint8_t)(15u + 11u * i);
 
+		if (r >= S_N)
+			break;
+		o = put(b, LABEL[r]);
+		bg = r != s_row ? COLOR_BG : s_view == V_EDIT ? COLOR_WARN : COLOR_ACCENT;
+		fg = r == s_row && s_view == V_EDIT ? COLOR_BG : COLOR_TEXT;
 		o = pad(o, b, 8);
 		if (s_view == V_EDIT && r == s_row)
 			edit_value(o, r);
@@ -824,6 +905,14 @@ static void draw_set(void)
 			set_value(o, r);
 		ST7735S_FillRect(0, y, LCD_WIDTH, 11, bg);
 		UI_PrintString(b, 2, (uint8_t)(y + 2u), fg, bg, 1);
+	}
+	if (s_gps_ok) {                      /* the latest BLE position, under the rows */
+		char p[24], *q = APRS_LatText(p, s_gps_lat);
+
+		*q++ = ' ';
+		q = APRS_LonText(q, s_gps_lon);
+		*q = 0;
+		line(106, p, COLOR_INFO);
 	}
 	if (s_view != V_EDIT)
 		bottom("MENU PICK  EXIT DONE");
@@ -1262,6 +1351,13 @@ static void start(bool fresh)
 
 	APP_AprsConf(p);
 	APRS_Unpack(p, &s_c);
+	{
+		const StorageFeature_t *st = store();
+		uint8_t o = 0;
+
+		s_opt = st && st->load(OPT_KEY, &o, sizeof o) == sizeof o ? (uint8_t)(o & 7u) : OPT_BLE;
+		s_opt_kept = s_opt;
+	}
 	if (fresh || !s_beacon_ms || s_beacon_ms > every_ms())
 		s_beacon_ms = every_ms();        /* as a mode: kept while it stops and starts again */
 	s_last = gAppsUptimeMs;
@@ -1284,6 +1380,9 @@ static uint8_t choice(int by)
 	case S_SSID:   return s_c.ssid = (uint8_t)((s_c.ssid + 16 + by) & 15);
 	case S_ICON:   return s_c.icon = (uint8_t)((s_c.icon + (int)APRS_ICONS + by) % (int)APRS_ICONS);
 	case S_BEACON: return s_c.every = (uint8_t)((s_c.every + 4 + by) & 3);
+	case S_BLE:    if (by) s_opt ^= OPT_BLE; return (s_opt & OPT_BLE) != 0;
+	case S_FMT:    if (by) s_opt ^= OPT_NMEA; return (s_opt & OPT_NMEA) != 0;
+	case S_SAVPOS: if (by) s_opt ^= OPT_SAVEPOS; return (s_opt & OPT_SAVEPOS) != 0;
 	case S_REGION: {
 		uint8_t r = region_of_freq();
 		int idx = r == 0xFFu ? 0 : (int)r;
@@ -1294,6 +1393,7 @@ static uint8_t choice(int by)
 				idx += R_N;
 			else if (idx >= R_N)
 				idx -= R_N;
+			s_region = (uint8_t)idx;
 			s_freq = REGIONS[idx].freq;
 		}
 		return (uint8_t)idx;
@@ -1314,6 +1414,7 @@ static void edit_start(void)
 	s_view = V_EDIT;
 	s_ed_n = 0;
 	s_old_freq = s_freq;
+	s_old_region = s_region;
 	if (!typed_row())
 		s_old = choice(0);
 	else if (s_row == S_CALL) {
@@ -1340,6 +1441,7 @@ static void edit_done(void)
 			}
 		}
 		s_freq = f;                          /* none typed: the region's again */
+		s_region = region_from_freq(s_freq);
 	} else if (s_row == S_CALL) {
 		char cs[7];
 		uint8_t ss;
@@ -1397,9 +1499,14 @@ static void edit_key(KEY_Code_t k)
 				s_c.icon = s_old;
 			else if (s_row == S_BEACON)
 				s_c.every = s_old;
-			else if (s_row == S_REGION)
+			else if (s_row == S_REGION) {
 				s_freq = s_old_freq;
-			else if (s_mode != s_old)
+				s_region = s_old_region;
+			}
+			else if (s_row == S_BLE || s_row == S_FMT || s_row == S_SAVPOS) {
+				if (choice(0) != s_old)
+					(void)choice(1);
+			} else if (s_mode != s_old)
 				(void)choice(1);
 			s_view = V_SET;
 		}
@@ -1597,9 +1704,15 @@ static void enter(void)
 	{
 		const StorageFeature_t *st = store();
 		uint32_t f = 0;
+		uint8_t r = R_AUTO;
 
 		s_freq = st && st->load(FREQ_KEY, &f, sizeof f) == sizeof f ? f : 0;
 		s_freq_kept = s_freq;
+		if (st && st->load(REGION_KEY, &r, sizeof r) == sizeof r && (r < R_N || r == 0xFFu))
+			s_region = r;
+		else
+			s_region = region_from_freq(s_freq);
+		s_region_kept = s_region;
 	}
 	s_vfo_was = gVfo;
 	APP_HoldSaves(true);
@@ -1644,6 +1757,14 @@ static void leave(void)
 	APP_SetAprsConf(p);
 	if (s_freq != s_freq_kept && store())
 		(void)store()->save(FREQ_KEY, &s_freq, sizeof s_freq);
+	if (s_region != s_region_kept && store()) {
+		(void)store()->save(REGION_KEY, &s_region, sizeof s_region);
+		s_region_kept = s_region;
+	}
+	if (s_opt != s_opt_kept && store()) {
+		(void)store()->save(OPT_KEY, &s_opt, sizeof s_opt);
+		s_opt_kept = s_opt;
+	}
 }
 
 static AppsResult_t key(KEY_Code_t k)

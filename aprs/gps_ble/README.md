@@ -3,7 +3,25 @@
 The APRS app accepts position updates from a phone over the firmware's BLE serial link (Nordic UART Service) while it
 is open or running as `MODULATION = APRS`. The phone connects only for a short burst, writes one line, and disconnects.
 The position is kept in RAM for the next beacon (and for distance calculations); the static `LAT`/`LON` in the app
-settings stays the flash default and is not overwritten.
+settings stays the flash default unless **SAVE POS** is on.
+
+Settings (`*` in the APRS app, eight rows at a time with the latest BLE position shown under them):
+
+| Row | Values | What |
+|---|---|---|
+| `BLE` | `ON` / `OFF` | **ON** advertises the BLE serial link and accepts fixes (default); **OFF** stops the link (`BT_Init(0)`) and ignores position lines. |
+| `FORMAT` | `$GPS` / `NMEA` | `$GPS` accepts only `$GPS,lat,lon` lines and ignores NMEA (default); `NMEA` accepts only valid `$GPRMC`/`$GPGGA` lines with a fix. |
+| `SAVE POS` | `YES` / `NO` | **YES** copies each accepted fix into the `LAT`/`LON` settings (saved with the radio settings when the app closes); **NO** (default) leaves them alone. |
+
+These three options are kept in the app's own flash (`OPT_KEY`), separately from the 10-byte APRS settings.
+
+## Frequency templates
+
+The `REGION` setting cycles through APRS frequency templates labelled with the ISO 3166-1 alpha-2 country code and the
+frequency. `AUTO` follows the radio's REGION item. VHF (2 m): US/CA/MX/AR/BO/CL/CO/PE 144.390 (BO and PE use the
+Region 2 default; they have no listed national channel), UY/PY 144.930, BR 145.570, GB/DE/FR/ES/IT/NL/PL/RU/ZA 144.800,
+JP 144.660, CN 144.640, KR 144.620, TH 145.525, AU 145.175, NZ 144.575. UHF (70 cm), where a channel exists:
+AR 430.930 (ENACOM), EU 432.500 (IARU R1), JP 431.040, AU 439.100, NZ 432.575. Choosing a template sets `FREQ`.
 
 ## Radio side
 
@@ -38,13 +56,14 @@ $GPS,<latitude>,<longitude>\n
 `latitude` and `longitude` are signed decimal degrees (for example `$GPS,<signed-lat>,<signed-lon>`). The radio converts
 them to APRS `DDMM.mmN/DDDMM.mmW` in 1/100 minute (about 18 m) for the beacon and checks the ranges.
 
-Also accepted (minimal NMEA 0183 support, no `malloc`, checksum after `*` ignored):
+With `FORMAT = NMEA` (minimal NMEA 0183 support, no `malloc`, checksum after `*` ignored) these are accepted instead:
 
 - `$GPRMC,hhmmss.ss,A,ddmm.mmmm,N/S,dddmm.mmmm,E/W,...` — needs status `A` and valid `N/S`/`E/W`;
 - `$GPGGA,hhmmss.ss,ddmm.mmmm,N/S,dddmm.mmmm,E/W,<quality>,...` — needs fix quality `1`–`8` and valid `N/S`/`E/W`.
 
-A `$GPS` line without the trailing newline is also committed once the input has been idle for 200 ms; a newline is
-still recommended. Invalid lines and lines without a fix are ignored and leave the previous position in place.
+A `$GPS` line without the trailing newline is also committed once the input has been idle for 200 ms (with
+`FORMAT = $GPS`); a newline is still recommended. Invalid lines, lines of the other format and lines without a fix are
+ignored and leave the previous position in place.
 
 ## Option 1: Web Bluetooth page (PWA) + MacroDroid
 

@@ -58,7 +58,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [ENHANCED SPECTRUM](spectrum2) | the UV-K5 spectrum | Tools |
 | [THEME](theme) | the colors and fonts of the radio's screens | Tools |
 | [TNC BLE](tnc_ble) | a KISS TNC over Bluetooth for phone APRS apps, or over the cable | Bluetooth |
-| [APRS](aprs) | positions, stations heard and messages; BLE GPS position updates (paired phone) | Digital |
+| [APRS](aprs) | positions, stations heard and messages; BLE GPS position updates (paired phone) with BLE on/off, $GPS or NMEA format and SAVE POS options; ISO 3166-1 country frequency templates, VHF and UHF where available | Digital |
 | [BLE SCAN](btscan), [BLE SPAM](blespam), [BT BEACON](btbeacon), [BT CHIRP](btchirp), [BT INFO](btinfo), [BT SERIAL](btserial), [FIND HUB](findhub) | Bluetooth tools | Bluetooth |
 | [CHANNELS](chbook), [FREQ COPY](fcopy), [FREQ LIST](freqlist), [HAM REF](hamref), [MORSE](morseapp), [SIGNAL METER](meter), [SPECTRUM](spectrum), [TIMER](timer), [WATERFALL](waterfall) | were part of the system until 1.0.17 | Tools |
 | [MARINE](marine), [SNAKE](snake), [SUB-GHZ](subghz), [TEXT](text) | were part of the system until 1.0.17 | Listen, Games, Digital |
