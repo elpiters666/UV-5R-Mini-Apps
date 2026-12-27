@@ -40,7 +40,7 @@ type that number to jump to it. The numbers are the menu's, so they shift as app
 | [WEB DEMO](webdemo) | an example for app writers: an app with a [web page of its own](https://github.com/MegaTheLEGEND/Open-UV5R-Mini/blob/main/docs/WEB-APPS.md) in `web/` | Tools |
 | [ZONES](zones) | lists the zones (written by the CPS or Codeplug Studio) and a zone's channels, and puts the selected side in a zone; needs a system with the zone feature table | Tools |
 | [AUDIO LINK](audiolink) | what the radio hears, to a phone over Bluetooth; press Listen on the Remote tab | Bluetooth |
-| [BEEP REPLY](beep_reply) | answers with a call sign in Morse after a transmission | Tools |
+| [BEEP REPLY](beep_reply) | answers with a call sign in Morse after receiving a signal | Tools |
 | [DROP FOUR](dropfour) | four in a row, against the radio or a second player | Games |
 | [FLASH MAP](flashmap) | a read-only map of the external flash, with a hex or text dump | Tools |
 | [MINI SIEGE](minisiege) | a small medieval strategy game | Games |
