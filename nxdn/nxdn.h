@@ -19,7 +19,7 @@ extern Nxdn_t gNxdn;
 extern bool   gNxdn96;                           // NXDN96: 4800 symbols a second (5 samples a symbol), the same frames
 extern bool   gNxdnInvert;                       // the receiver gives the deviation upside down
 
-#define NXDN_ROOM 6752u
+#define NXDN_ROOM 7560u
 void NXDN_Reset(void *room);                      // NXDN_ROOM bytes, aligned; 0: off
 void NXDN_Push(const int16_t *x, uint32_t n);     // samples at 24 000 a second
 void NXDN_Poll(void);

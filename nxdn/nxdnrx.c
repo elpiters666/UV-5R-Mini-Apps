@@ -2,7 +2,7 @@
 #pragma clang attribute push (__attribute__((target("arch=r3"))), apply_to = function)
 #endif
 // NXDN48 / NXDN96 receiver. The facts are from MMDVMHost's NXDN code (GPL); this is written anew from them, nothing copied.
-// 10 samples a symbol. A short low pass, then the frame sync word (10 symbols, -3 +1 -3 +3 -3 -3 +3 +3 -1 +3) by correlation gives
+// 10 samples a symbol. The receive filter, then the frame sync word (10 symbols, -3 +1 -3 +3 -3 -3 +3 +3 -1 +3) by correlation gives
 // the timing, a level's size and the middle; the next 182 symbols are sliced, the frame is unscrambled, then:
 //   (on a radio the levels drift and the sample clock is not the sender's: the middle and the level's size follow the decided
 //   symbols, the timing follows the crossings between them; in a call the next sync is looked for where it is due, a weaker one
@@ -24,7 +24,21 @@ bool   gNxdnInvert;
 bool   gNxdn96;
 
 #define RING  2048u                  // samples, 85 ms: the wire brings 32 at a time, voice is made between
-#define HIST  128u
+#define HIST  256u
+#define NTAP  41u
+#define K_MID 0.011f                 // how fast the middle and the size of a level follow the symbols,
+#define K_SIZE 0.00072f
+#define K_TIME 0.02f                 // the timing the crossings between them,
+#define K_SYNC 0.316f                // and the first two a sync
+#define S_ALONE 0.9f                 // how alike a sync must be: alone,
+#define S_DUE 0.292f                 // and where a call's next one is due
+#define S_ALIVE 0.47117f             // this much of one there, and the call goes on whatever cannot be read
+#define NOISY 92u                    // wrong bits (1000 / 2) over which it is no more than noise
+#define LICH_OPT 8                    // what another option costs (a sure bit is 8), another header altogether, and the least fit
+#define LICH_NEW 20
+#define LICH_ONES 4u                 // and how many of the 1s between its bits must be there
+#define LICH_MIN 10
+#define CALL 4u                      // frames without a readable SACCH that a call lives through
 #define SPS   (gNxdn96 ? 5u : 10u)
 
 static const int8_t FSW[10] = { -3, 1, -3, 3, -3, -3, 3, 3, -1, 3 };
@@ -36,11 +50,13 @@ typedef struct {
 	volatile int16_t ring[RING];
 	volatile uint32_t in;
 	uint32_t out, n, b_at, sym_at, nsym;
-	float    lp[5], h[HIST];
+	float    lp[2u * NTAP], h[HIST];     // lp: the last NTAP samples, twice over
+	uint8_t  li;
 	float    best, a, m, frac, ba, bm;           // frac: the symbol's time past sym_at, in samples
 	bool     on;
 	int8_t   last;                       // the level decided before
-	uint8_t  call, l0;                   // frames still in a call (the last SACCH good), that LICH
+	uint8_t  call, l0, l1;                   // frames still in a call (the last SACCH good), that LICH
+	bool     alive;                      // the last sync, or something like it, was there
 	bool     blind;                      // this frame was begun without its sync: a real one found meanwhile wins
 	uint32_t due;                        // in a call: where the next sync's last symbol is due
 	uint8_t  fr[48];
@@ -117,7 +133,16 @@ static int crc6_ok(const uint8_t *d)            // 26 bits, then 6 of CRC
 	return c == r;
 }
 
-// Viterbi, K=5, 16 states (the last four bits in, newest highest), soft symbols 0 / 1 (punctured) / 2
+// how much bit i of the frame looks like a 1, 0 to 16 (8: no telling), from its symbol: +3 is 01, +1 00, -1 10, -3 11
+static uint8_t sure(unsigned i)
+{
+	int x = bit(SCRAMBLER, i & ~1u) ? -s->soft[i >> 1] : s->soft[i >> 1], v = i & 1u ? (x < 0 ? -x : x) - 32 : -x;
+
+	v = 8 + (v + 1024) / 4 - 256;
+	return (uint8_t)(v < 0 ? 0 : v > 16 ? 16 : v);
+}
+
+// Viterbi, K=5, 16 states (the last four bits in, newest highest), soft symbols 0 / 8 (punctured) / 16
 static void viterbi(const uint8_t *sym, unsigned steps, uint8_t *out)
 {
 	uint16_t m[16], nm[16], *dec = s->dec;
@@ -132,8 +157,7 @@ static void viterbi(const uint8_t *sym, unsigned steps, uint8_t *out)
 				unsigned ps = ((ns & 7u) << 1) | b;         // d1 d2 d3 d4 of the state before
 				unsigned d1 = ps >> 3 & 1u, d2 = ps >> 2 & 1u, d3 = ps >> 1 & 1u, d4 = ps & 1u;
 				unsigned g1 = in ^ d3 ^ d4, g2 = in ^ d1 ^ d2 ^ d4;
-				unsigned c = m[ps] + (unsigned)(sym[2u * k] > 2u * g1 ? sym[2u * k] - 2u * g1 : 2u * g1 - sym[2u * k])
-				           + (unsigned)(sym[2u * k + 1u] > 2u * g2 ? sym[2u * k + 1u] - 2u * g2 : 2u * g2 - sym[2u * k + 1u]);
+				unsigned c = m[ps] + (g1 ? 16u - sym[2u * k] : sym[2u * k]) + (g2 ? 16u - sym[2u * k + 1u] : sym[2u * k + 1u]);
 				if (c < best) { best = c; pick = b; }
 			}
 			nm[ns] = (uint16_t)(best > 60000u ? 60000u : best);
@@ -159,13 +183,13 @@ static bool sacch(void)                               // true: its checksum is r
 	for (unsigned i = 0; i < 60u; i++) {
 		unsigned src = 36u + (i % 12u) * 5u + i / 12u;
 		if (pi < 12u && n == PUNCT[pi]) {
-			sym[n++] = 1;
+			sym[n++] = 8;
 			pi++;
 		}
-		sym[n++] = (uint8_t)(bit(s->fr, src) ? 2 : 0);
+		sym[n++] = sure(src);
 	}
 	while (n < 72u)
-		sym[n++] = 1;
+		sym[n++] = 8;
 	viterbi(sym, 36, d);
 	if (!crc6_ok(d)) {
 		gNxdn.sacch_bad++;
@@ -219,8 +243,8 @@ static void cac(void)
 
 	for (unsigned i = 0; i < 300u; i++) {
 		if (n % 14u == 3u || n % 14u == 11u)
-			sym[n++] = 1;
-		sym[n++] = (uint8_t)(bit(s->fr, 36u + (i % 12u) * 25u + i / 12u) ? 2 : 0);
+			sym[n++] = 8;
+		sym[n++] = sure(36u + (i % 12u) * 25u + i / 12u);
 	}
 	memset(d, 0, 22);
 	viterbi(sym, 175, d);
@@ -250,7 +274,7 @@ static void cac(void)
 static void frame(void)
 {
 	uint8_t l = 0;
-	unsigned ones = 0, diff;
+	unsigned ones = 0;
 
 	for (unsigned i = 0; i < 48u; i++)
 		s->fr[i] ^= SCRAMBLER[i];
@@ -258,18 +282,41 @@ static void frame(void)
 		l = (uint8_t)(l << 1 | bit(s->fr, 20u + 2u * i));
 		ones += (unsigned)bit(s->fr, 21u + 2u * i);    // each LICH bit is followed by a 1
 	}
-	gNxdn.last_lich = l;
-	diff = (unsigned)__builtin_popcount((unsigned)(l ^ s->l0));
-	if (((l >> 7 ^ l >> 6 ^ l >> 5 ^ l >> 4) & 1u) != (l & 1u) || ones < 5u) {
-		if (!s->call || diff > 2u || ones < 4u) {       // in a call, near the last one: that one again
+	if (s->call) {
+		// In a call it is nearly always one of the two before it (NXDN96: every other frame has the voice), or one of them with
+		// another option. So of the 128 words with right parity the one is taken that the symbols and this speak for together: a
+		// wrong bit neither loses the frame nor ends the call.
+		int best = -30000, v[8];
+		for (unsigned i = 0; i < 8u; i++)
+			v[i] = (int)sure(20u + 2u * i) - 8;
+		for (unsigned w = 0; w < 256u; w++) {
+			unsigned x = w ^ s->l0;
+			int c = x == 0 || w == s->l1 ? 0 : (x & 0xF2u) == 0 ? -LICH_OPT : -LICH_NEW;
+			if ((w >> 7 ^ w >> 6 ^ w >> 5 ^ w >> 4 ^ w) & 1u)
+				continue;
+			for (unsigned i = 0; i < 8u; i++)
+				c += w >> (7u - i) & 1u ? v[i] : -v[i];
+			if (c > best) {
+				best = c;
+				l = (uint8_t)w;
+			}
+		}
+		if (!s->alive && (best < LICH_MIN || ones < LICH_ONES)) {              // like nothing at all
 			gNxdn.lich_bad++;
-			if (s->call)
-				s->call--;
+			s->call--;
 			return;
 		}
-		l = s->l0;
+	} else if (((l >> 7 ^ l >> 6 ^ l >> 5 ^ l >> 4) & 1u) != (l & 1u) || ones < 5u) {
+		gNxdn.last_lich = l;
+		gNxdn.lich_bad++;
+		return;
 	}
+	gNxdn.last_lich = l;
 	gNxdn.lich_ok++;
+	if (!s->call)
+		s->l1 = l;
+	else
+		s->l1 = s->l0;
 	s->l0 = l;
 	switch (l >> 6) {
 	case 0: s->call = 0; gNxdn.rcch++; cac(); return;                // control channel (the base sends the long CAC)
@@ -281,8 +328,8 @@ static void frame(void)
 	if (!s->call)
 		s->vlast = (AVoiceLast_t){ 255, 0, 0 };
 	if (sacch())
-		s->call = 4;
-	else if (s->call)
+		s->call = CALL;
+	else if (s->call && !s->alive)
 		s->call--;
 	if (!s->call || (l >> 4 & 1u))                      // (UDCH and idle frames have no voice)
 		return;
@@ -295,6 +342,8 @@ static void frame(void)
 			y[i] = (int8_t)(bit(SCRAMBLER, 2u * k) ? -s->soft[k] : s->soft[k]);
 		}
 		AVOICE_Mend(y, b, s->tab, &s->vlast);
+		if (s->vlast.wrong > NOISY && !s->alive)         // no more than noise
+			continue;
 		NXDN_Voice(b);
 		gNxdn.voice++;
 	}
@@ -311,8 +360,8 @@ static void symbol(void)
 	float e = v - (s->m + sg * a * (float)lv);
 	unsigned k = s->nsym;
 
-	s->m += 0.03f * e;                                   // the middle and the size follow
-	s->a += 0.004f * e * sg * (float)lv;
+	s->m += K_MID * e;                                   // the middle and the size follow
+	s->a += K_SIZE * e * sg * (float)lv;
 	if (s->a < 0.5f * s->ba)                             // never below half what the last sync said
 		s->a = 0.5f * s->ba;
 	if (lv != s->last) {                                   // a crossing: halfway between the two levels in its middle when on time
@@ -322,7 +371,7 @@ static void symbol(void)
 		float vm = val(s->sym_at + (uint32_t)(int32_t)fl, p - fl);
 		float te = (vm - (s->m + sg * a * (float)(lv + s->last) * 0.5f)) / (sg * a * (float)(lv - s->last));
 		te = te > 0.5f ? 0.5f : te < -0.5f ? -0.5f : te;  // over 0: the middle is already near this level: late
-		s->frac -= 0.08f * te * (float)SPS;
+		s->frac -= K_TIME * te * (float)SPS;
 	}
 	s->last = (int8_t)lv;
 	put(s->fr, 2u * k, (int)(d >> 1));
@@ -352,14 +401,26 @@ static void begin(uint32_t end)                          // a frame whose sync e
 	s->blind = false;
 }
 
+// The receive filter, from the middle out: a raised cosine's root, narrower than the sender's, over the sent pulse's sin x / x. It
+// lets about half the noise through that a mean of five (NXDN96: three) samples did. This and the speeds above were tuned on some
+// thousand computer-made calls: speech, noise, fading, clicks, and six kinds of sender.
+static const float TAP48[21] = { 0.129581f, 0.125689f, 0.114499f, 0.097394f, 0.076427f, 0.053988f, 0.032440f, 0.013770f,
+                               -0.000662f, -0.010253f, -0.015148f, -0.016103f, -0.014256f, -0.010873f, -0.007102f, -0.003798f,
+                               -0.001436f, -0.000116f, 0.000349f, 0.000301f, 0.000099f };
+static const float TAP96[] = { 0.253461f, 0.228946f, 0.164445f, 0.082835f, 0.010351f, -0.034534f, -0.047335f, -0.036428f,
+                               -0.016279f, 0.000534f, 0.008228f, 0.007905f, 0.004124f, 0.000920f, -0.000267f, -0.000174f };
+
 static void sample(int16_t in)
 {
 	float f;
+	const float *x, *t = gNxdn96 ? TAP96 : TAP48;
 
-	for (unsigned i = 4; i; i--)
-		s->lp[i] = s->lp[i - 1u];
-	s->lp[0] = (float)in;
-	f = gNxdn96 ? (s->lp[0] + s->lp[1] + s->lp[2]) * (1.0f / 3.0f) : (s->lp[0] + s->lp[1] + s->lp[2] + s->lp[3] + s->lp[4]) * 0.2f;
+	s->lp[s->li] = s->lp[s->li + NTAP] = (float)in;
+	s->li = (uint8_t)(s->li + 1u == NTAP ? 0u : s->li + 1u);
+	x = s->lp + s->li + NTAP / 2u;                      // the middle one
+	f = x[0] * t[0];
+	for (int i = 1; i < (gNxdn96 ? (int)(sizeof TAP96 / sizeof TAP96[0]) : 21); i++)
+		f += (x[-i] + x[i]) * t[i];
 	s->h[s->n & (HIST - 1u)] = f;
 	s->n++;
 	if (s->n < HIST)
@@ -382,7 +443,7 @@ static void sample(int16_t in)
 	float a, m, r = sync_at(now, &a, &m);
 	if (gNxdnInvert)
 		a = -a;
-	if ((r > 0.87f || (near && r > 0.3f)) && a > 0 && r > s->best) {   // upside down is another thing: a wrong match
+	if ((r > S_ALONE || (near && r > S_DUE)) && a > 0 && r > s->best) {   // upside down is another thing: a wrong match
 		s->best = r;
 		s->b_at = now;
 		s->ba = a;
@@ -391,27 +452,30 @@ static void sample(int16_t in)
 	if (s->best > 0 && now - s->b_at >= SPS / 2u - 1u && !(near && off < (int32_t)w)) {   // past the peak (in a call: the window's end)
 		gNxdn.syncs++;
 		if (s->call && (int32_t)(s->b_at - s->due) >= -(int32_t)w && (int32_t)(s->b_at - s->due) <= (int32_t)w) {
-			bool weak = s->best <= 0.87f;
+			bool weak = s->best <= S_ALONE;
 			float da = s->a - s->ba, dm = s->m - s->bm, far = 0.4f * s->ba;
 			if (!weak && (da > far || da < -far || dm > far || dm < -far)) {
 				s->a = s->ba;                        // a gap in the signal took them away: this sync's own
 				s->m = s->bm;
 			} else {                                 // the levels followed so far are better than ten symbols'
-				s->a = 0.7f * s->a + 0.3f * s->ba;
-				s->m = 0.7f * s->m + 0.3f * s->bm;
+				s->a += K_SYNC * (s->ba - s->a);
+				s->m += K_SYNC * (s->bm - s->m);
 			}
+			s->alive = s->best > S_ALIVE;
 			begin(s->due);                           // and so is the timing
 			s->blind = weak;                         // a weak one: a strong one found meanwhile wins
 		} else {
 			s->a = s->ba;
 			s->m = s->bm;
 			s->frac = 0;
+			s->alive = true;
 			begin(s->b_at);
 		}
 		gNxdn.dev = s->a;
 		gNxdn.mid = s->m;
 		s->best = 0;
 	} else if (s->call && !s->on && off == (int32_t)w) {   // in a call and no sync where it was due: read the frame there all the same
+		s->alive = false;
 		begin(s->due);
 		s->blind = true;
 	}
