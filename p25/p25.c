@@ -12,7 +12,7 @@
 //   p         voice frames to the PC as they come (@a, 144 bits in hex, as sent), on / off       g  what was found
 //   v         the voice on the speaker on / off (on at the start; mbelib, ISC: MBELIB-COPYRIGHT)
 #define APP_MODE 1                                       // MODULATION offers it (system 1.0.11)
-#define APP_NEEDS "APP_ModeSay"                          // who talks, on the main screen (system 1.0.12)
+#define APP_NEEDS "SYS_Feature"                          // the kept wire volume (and who talks: APP_ModeSay, 1.0.12)
 #include "app/userapp.h"
 #include "app/monitor.h"
 #include "driver/bk4819.h"
@@ -22,6 +22,7 @@
 #include "voice.h"
 #include "platform/jl_sdk/fmrx.h"
 #include "systems.h"
+#include "wirevol.h"
 
 void *malloc(size_t n);
 void free(void *p);
@@ -176,7 +177,7 @@ static void listen(uint32_t f)                           // squelch open, the re
 	hear(f);
 	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));
 	BK4819_WriteRegister(0x43, 0x4048);
-	BK4819_WriteRegister(0x48, 0xB3B0);                  // the chip's own sound down (its DAC gain 0): the raw signal hardly heard,
+	wv_set();                                            // the chip's own sound down, to the level of keys 7 and 8 (wirevol.h)
 }                                                        // the decoded voice (the processor's DAC) over it; the wire still decodes
 
 // LISTENING decodes without a break: the wire and the decoder run on between the app's turns, and the screen is drawn a row
@@ -674,9 +675,7 @@ static void vm_regs(void)                                // the receive filters 
 		BK4819_WriteRegister(0x2B, (uint16_t)(r | 0x0700u));
 	if (BK4819_ReadRegister(0x43) != 0x4048u)
 		BK4819_WriteRegister(0x43, 0x4048);
-	r = BK4819_ReadRegister(0x48);
-	if (r & 0xFu)
-		BK4819_WriteRegister(0x48, (uint16_t)(r & ~0xFu));
+	wv_set();
 }
 
 // The wire hears what the chip's audio output gives, and the squelch mutes that: a digital signal sounds like noise to it, so it closed
@@ -779,6 +778,7 @@ static void vm_start(void)
 
 static void enter(void)
 {
+	wv_load();
 	if (gAppMode) {                                       // as the main screen's mode
 		vm_start();
 		return;
@@ -808,6 +808,7 @@ static void leave(void)
 			vm_end();
 		return;
 	}
+	wv_save();
 	gMonApp = 0;
 	quiet();
 	C4FM_Reset(0);
@@ -829,6 +830,8 @@ static void leave(void)
 
 static AppsResult_t key(KEY_Code_t k)
 {
+	if (wv_key(k, s_on))
+		return APPS_STAY;
 	if (k == KEY_ACT_EXIT) {
 		if (!s_mode)
 			return APPS_EXIT;
@@ -952,7 +955,7 @@ static AppsResult_t tick(bool full)
 			PutInt(Put(PutInt(Put(b, "MSGS "), (int)gP25.msgs), " CALLS "), (int)gP25.grants);
 		break;
 	case 9:
-		Put(b, s_inv ? "* LEVELS: FLIPPED" : "* LEVELS: NORMAL");
+		PutInt(Put(Put(b, s_inv ? "*FLIPPED" : "*NORMAL"), "  7/8WIRE "), s_wv);
 		break;
 	default:
 		if (s_mode == 3u || s_mode == 4u) {
@@ -979,4 +982,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("P25", enter, key, tick, leave,
-            "MENU  LISTEN HERE\nUP/DN  TUNE\n1  SCAN AND SITES\n2  SWEEP 5 MHZ UP\n3  FOLLOW CALLS\n*  FLIP LEVELS\nEXIT  STOP/LEAVE\nNEEDS THE RX WIRE");
+            "MENU  LISTEN HERE\nUP/DN  TUNE\n1  SCAN AND SITES\n2  SWEEP 5 MHZ UP\n3  FOLLOW CALLS\n7/8  WIRE VOLUME\n*  FLIP LEVELS\nEXIT  STOP/LEAVE\nNEEDS THE RX WIRE");

@@ -1,0 +1,32 @@
+{
+  "name": "YSF",
+  "title": "YSF",
+  "version": "1.0",
+  "category": "Listen",
+  "description": "Yaesu System Fusion voice from the receive-audio wire, on the speaker. All three voice kinds (V/D 1, V/D 2 which radios call DN, and wide VW), with who calls whom and the repeater's links. Receive only. MENU listens, 1 scans the memory channels and stays on a call. Or set MODULATION to YSF and the main screen plays it on its frequency.",
+  "sources": [
+    "ysf.c",
+    "dvapp.h",
+    "dv.h",
+    "mode.h",
+    "ysfrx.c",
+    "dvrx.c",
+    "dvfec.c",
+    "amend.c",
+    "dvoice.c",
+    "avoice.h",
+    "mbe_mbelib.c",
+    "mbe_sys.h",
+    "mbelib.h",
+    "mbelib_const.h",
+    "mbe_ambe3600x2450.c",
+    "ambe3600x2450_const.h",
+    "mbe_imbe7200x4400.c",
+    "imbe7200x4400_const.h",
+    "wirevol.h"
+  ],
+  "needs": "SYS_Feature",
+  "news": "New",
+  "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)",
+  "picture": "ysf.png"
+}

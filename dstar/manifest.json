@@ -1,0 +1,29 @@
+{
+  "name": "D-STAR",
+  "title": "D-STAR",
+  "version": "1.0",
+  "category": "Listen",
+  "description": "D-STAR voice from the receive-audio wire, on the speaker. Shows who calls whom, the repeater and the message, also when it joins a call late. Receive only. MENU listens, 1 scans the memory channels and stays on a call. Or set MODULATION to D-STAR and the main screen plays it on its frequency.",
+  "sources": [
+    "dstar.c",
+    "dvapp.h",
+    "dv.h",
+    "mode.h",
+    "dstarrx.c",
+    "dvrx.c",
+    "dvfec.c",
+    "dvoice.c",
+    "avoice.h",
+    "mbe_mbelib.c",
+    "mbe_sys.h",
+    "mbelib.h",
+    "mbelib_const.h",
+    "mbe_ambe3600x2400.c",
+    "ambe3600x2400_const.h",
+    "wirevol.h"
+  ],
+  "needs": "SYS_Feature",
+  "news": "New",
+  "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)",
+  "picture": "dstar.png"
+}

@@ -14,9 +14,9 @@
 // bits were wrong, CUT, the frames not read, GAP, how often the speaker ran out of sound (its end counts), L, samples come too late.
 //   m         the text messages                         o   the voice on the speaker on / off (on at the start)
 //   p         voice frames to the PC as they come (@a slot, 72 bits in hex), on / off; never those of an encrypted call
-#define APP_VERSION "1.7"
+#define APP_VERSION "1.8"
 #define APP_MODE 1                                       // MODULATION offers it (system 1.0.11)
-#define APP_NEEDS "APP_ModeSay"                          // who talks, on the main screen (system 1.0.12)
+#define APP_NEEDS "SYS_Feature"                          // the kept wire volume (and who talks: APP_ModeSay, 1.0.12)
 #include "app/userapp.h"
 #include "app/monitor.h"
 #include "driver/bk4819.h"
@@ -25,6 +25,7 @@
 #include "store/channels.h"
 #include "dmr.h"
 #include "avoice.h"
+#include "wirevol.h"
 
 void *malloc(size_t n);
 void free(void *p);
@@ -128,16 +129,8 @@ void DMR_Voice(unsigned t, const uint8_t *bits)
 			s_vq[s_vin % VQ][i] = bits[i];
 		s_vin++;
 		s_got_ms = s_cur_ms;
-	} else {
+	} else
 		s_vlost++;
-		if (s_stream) {                                  // why the sound does not empty it
-			char b[80], *q = PutInt(Put(b, "@l pcm "), (int)(s_pin - s_pout));
-			q = PutInt(Put(q, " dac "), (int)FMRX_PcmQueued());
-			q = PutInt(Put(q, " sound "), s_sound);
-			PutInt(Put(q, " hold "), s_hold);
-			MON_Line(b);
-		}
-	}
 }
 
 // The sound on to the system's DAC queue, in the wire's interrupt: that queue is 64 ms, and a turn of the main loop is longer in a
@@ -314,7 +307,7 @@ static void listen(uint32_t f)
 	hear(f);
 	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));   // the receive filters off
 	BK4819_WriteRegister(0x43, FILTER);
-	BK4819_WriteRegister(0x48, 0xB3B0);                  // the chip's own sound down (its DAC gain 0): the raw signal hardly heard,
+	wv_set();                                            // the chip's own sound down, to the level of keys 7 and 8 (wirevol.h)
 }                                                        // the decoded voice over it; the wire still decodes
 
 static void quiet(void)
@@ -620,52 +613,41 @@ static const char *num(const char *s, uint32_t *v)
 	return s;
 }
 
+static void line(const char *f, const int *v)            // to the PC, a number for each #
+{
+	char b[320], *o = b;                                 // counts that run on pass 130 characters
+
+	for (; *f; f++)
+		if (*f == '#')
+			o = PutInt(o, *v++);
+		else
+			*o++ = *f;
+	*o = 0;
+	MON_Line(b);
+}
+
 static void totals(void)
 {
-	char b[320], *o;                                  // counts that run on pass 130 characters
 
-	o = PutInt(Put(b, "@n syncs "), (int)gDmr.syncs);
-	o = PutInt(Put(o, " voice "), (int)gDmr.vsync);
-	o = PutInt(Put(o, " data "), (int)gDmr.dsync);
-	o = PutInt(Put(o, " st "), (int)gDmr.st_ok);
-	o = PutInt(Put(o, " emb "), (int)gDmr.emb_ok);
-	o = PutInt(Put(o, " bad "), (int)gDmr.emb_bad);
-	o = PutInt(Put(o, " lc "), (int)gDmr.lc_ok);
-	o = PutInt(Put(o, " bad "), (int)gDmr.lc_bad);
-	o = PutInt(Put(o, " cc "), gDmr.cc == 0xFF ? -1 : gDmr.cc);
-	o = PutInt(Put(o, " inv "), gDmr.inv);
-	o = PutInt(Put(o, " dev "), (int)gDmr.dev);
-	o = PutInt(Put(o, " mid "), (int)gDmr.mid);
-	PutInt(Put(o, " lost "), (int)gDmr.lost);
-	MON_Line(b);
+	{
+		const int v[] = { (int)gDmr.syncs, (int)gDmr.vsync, (int)gDmr.dsync, (int)gDmr.st_ok, (int)gDmr.emb_ok, (int)gDmr.emb_bad, (int)gDmr.lc_ok, (int)gDmr.lc_bad, (int)(gDmr.cc == 0xFF ? -1 : gDmr.cc), (int)gDmr.inv, (int)gDmr.dev, (int)gDmr.mid, (int)gDmr.lost };
+		line("@n syncs # voice # data # st # emb # bad # lc # bad # cc # inv # dev # mid # lost #", v);
+	}
 	for (unsigned t = 0; t < 2u; t++) {
 		const DmrSlot_t *s = &gDmr.t[t];
-		o = PutInt(Put(b, "@t slot "), s->slot);
-		o = PutInt(Put(o, " from "), (int)s->src);
-		o = PutInt(Put(o, " to "), (int)s->dst);
-		o = PutInt(Put(o, " group "), s->group);
-		o = PutInt(Put(o, " enc "), s->enc);
-		PutInt(Put(o, " calls "), (int)s->calls);
-		MON_Line(b);
+		{
+			const int v[] = { (int)s->slot, (int)s->src, (int)s->dst, (int)s->group, (int)s->enc, (int)s->calls };
+			line("@t slot # from # to # group # enc # calls #", v);
+		}
 	}
-	o = PutInt(Put(b, "@s sys "), gDmr.sys);
-	o = PutInt(Put(o, " code "), gDmr.syscode);
-	o = PutInt(Put(o, " grants "), (int)gDmr.grant.seq);
-	o = PutInt(Put(o, " ch "), gDmr.grant.ch);
-	o = PutInt(Put(o, " dst "), (int)gDmr.grant.dst);
-	o = PutInt(Put(o, " cap "), (int)gDmr.cap.seq);
-	o = PutInt(Put(o, " rest "), gDmr.cap.rest);
-	o = PutInt(Put(o, " blocks "), (int)gDmr.blocks);
-	o = PutInt(Put(o, " msgs "), (int)gDmr.msgs);
-	o = PutInt(Put(o, " bad "), (int)gDmr.msg_bad);
-	PutInt(Put(o, " followed "), (int)s_followed);
-	MON_Line(b);
-	o = PutInt(Put(b, "@o frames "), (int)s_nvoice);
-	o = PutInt(Put(o, " us "), s_nvoice ? (int)(s_vus_sum / s_nvoice) : 0);
-	o = PutInt(Put(o, " max "), (int)s_vus_max);
-	o = PutInt(Put(o, " vlost "), (int)s_vlost);
-	PutInt(Put(o, " on "), s_play);
-	MON_Line(b);
+	{
+		const int v[] = { (int)gDmr.sys, (int)gDmr.syscode, (int)gDmr.grant.seq, (int)gDmr.grant.ch, (int)gDmr.grant.dst, (int)gDmr.cap.seq, (int)gDmr.cap.rest, (int)gDmr.blocks, (int)gDmr.msgs, (int)gDmr.msg_bad, (int)s_followed };
+		line("@s sys # code # grants # ch # dst # cap # rest # blocks # msgs # bad # followed #", v);
+	}
+	{
+		const int v[] = { (int)s_nvoice, (int)(s_nvoice ? (int)(s_vus_sum / s_nvoice) : 0), (int)s_vus_max, (int)s_vlost, (int)s_play };
+		line("@o frames # us # max # vlost # on #", v);
+	}
 }
 
 static bool command(const char *c)
@@ -792,9 +774,7 @@ static void vm_regs(void)                                // the receive filters 
 		BK4819_WriteRegister(0x2B, (uint16_t)(r | 0x0700u));
 	if (BK4819_ReadRegister(0x43) != FILTER)
 		BK4819_WriteRegister(0x43, FILTER);
-	r = BK4819_ReadRegister(0x48);
-	if (r & 0xFu)
-		BK4819_WriteRegister(0x48, (uint16_t)(r & ~0xFu));
+	wv_set();
 }
 
 // The wire hears what the chip's audio output gives, and the squelch mutes that: a digital signal sounds like noise to it, so it closed
@@ -891,6 +871,7 @@ static void ago(char *b, uint32_t at)
 // ---- on the radio ----
 static void enter(void)
 {
+	wv_load();
 	s_last[0].any = s_last[1].any = false;
 	s_on = s_run = s_scan = s_vmode = s_follow = false;
 	s_page = s_back = s_nmap = s_mapi = s_sys = 0;
@@ -919,6 +900,7 @@ static void leave(void)
 			vm_end();
 		return;
 	}
+	wv_save();
 	stop();
 	gMonApp = 0;
 	quiet();
@@ -929,6 +911,8 @@ static void leave(void)
 static AppsResult_t key(KEY_Code_t k)
 {
 	s_row = 0;
+	if (wv_key(k, s_on))
+		return APPS_STAY;
 	if (k == KEY_4) {
 		s_page = !s_page;
 		s_back = 0;
@@ -1126,9 +1110,10 @@ static void main_row(char *b, uint16_t *color)
 		break;
 	case 9:
 		if (s_nlog)
-			PutInt(Put(b, "4: MESSAGES "), (int)s_nlog);
-		else
-			Put(b, "1SCAN 2SLOT 3TRUNK");
+			b = Put(PutInt(Put(b, "4:MSGS "), (int)s_nlog), " ");
+		else if (!s_run)
+			b = Put(b, "1SCAN 2SL 3TRK ");
+		PutInt(Put(b, "7/8WIRE "), s_wv);
 		*color = COLOR_DIM;
 		break;
 	}
@@ -1174,4 +1159,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_RX("DMR", enter, key, tick, leave,
-            "MENU  LISTEN/STOP\nUP/DN  TUNE\n1  SCAN CHANNELS\n2  SLOT TO HEAR\n3  FOLLOW TRUNKING\n4  TEXT MESSAGES\nEXIT  STOP/LEAVE\nNEEDS THE RX WIRE");
+            "MENU  LISTEN/STOP\nUP/DN  TUNE\n1  SCAN CHANNELS\n2  SLOT TO HEAR\n3  FOLLOW TRUNKING\n4  TEXT MESSAGES\n7/8  WIRE VOLUME\nEXIT  STOP/LEAVE\nNEEDS THE RX WIRE");
