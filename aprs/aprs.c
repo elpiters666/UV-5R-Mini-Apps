@@ -21,8 +21,8 @@
  *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time, the receive mode
  *             (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (the GPS serial link on/off), FORMAT ($GPS or NMEA) and
  *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows;
- *             the list screen shows the latest BLE position (DDMM.mmN/DDDMM.mmW) and its age together in blue
- *             under the stations. Kept with the radio's settings.
+ *             the list screen shows Callsign:xxxx and under it the latest BLE position (DDMM.mmN/DDDMM.mmW) and
+ *             its age together in blue. Kept with the radio's settings.
  *
  *   Messages  2 : who to, the text, SEND, and the last messages to us. One to us opens by itself (unless something is being
  *             typed or set), MENU answers it. Numbered messages to us are acknowledged; ours carry a number, and the
@@ -666,26 +666,31 @@ static void draw_list(void)
 		               on ? COLOR_TEXT : r < s_n && for_me(&e->h) ? COLOR_WARN : COLOR_TEXT, bg, 21);
 		ST7735S_FillRect(0, (uint8_t)(LIST_Y(r) + 9u), LCD_WIDTH, 2, bg);
 	}
-	if (unread()) {
+	o = put(b, "Callsign:");
+	if (s_c.call[0])
+		(void)APRS_CallText(o, &s_c);
+	else
+		put(o, "NOT SET");
+	line(106, b, COLOR_TEXT);
+	if (s_say_ms)
+		bottom("");                 /* the message said by the app, over the position line for a moment */
+	else if (unread()) {
 		put(APPS_PutInt(put(b, "2: "), (int)unread()), " NEW MESSAGE");
 		bottom(b);
-	} else {
-		o = APRS_CallText(b, &s_c);
-		bottom(b);
-	}
-	if (s_gps_ok) {                      /* our BLE position and its age, next to each other */
+	} else if (s_gps_ok) {       /* our BLE position and its age, next to each other */
 		char l[12], *le = APRS_LonText(l, s_gps_lon), *ls = l;
 
 		o = APRS_LatText(b, s_gps_lat);
 		*o++ = '/';
-		if (*ls == '0')              /* DDDMM.mmW at 100 and up: the leading zero of DDD stays off */
+		if (*ls == '0')          /* DDDMM.mmW at 100 and up: the leading zero of DDD stays off */
 			ls++;
 		o = put(o, ls);
 		if (le - ls <= 8)
 			*o++ = ' ';
 		age_text(o, gAppsUptimeMs - s_gps_ms);
-		line(106, b, COLOR_INFO);
-	}
+		line(118, b, COLOR_INFO);
+	} else
+		line(118, "", COLOR_DIM);
 }
 
 static void text_rows(const char *t, unsigned r, uint16_t fg);
