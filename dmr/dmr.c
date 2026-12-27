@@ -278,6 +278,16 @@ static void fresh(void)                                  // another frequency: n
 }
 
 // ---- the receiver, held by the app ----
+// The wire hears the chip's audio output, which lies before the speaker's amplifier. So the amplifier stays off until there is a voice
+// (FMRX_PcmStart turns it on, FMRX_PcmStop off): no hiss between the calls. RADIO_ProbeListen turns both on, with 0 both off again.
+static void hear(uint32_t f)
+{
+	RADIO_ProbeListen(f);
+	uint16_t af = BK4819_ReadRegister(0x47);
+	RADIO_ProbeListen(0);
+	BK4819_WriteRegister(0x47, af);
+}
+
 // 12.5 kHz. On a weak signal the chip narrows its filter by bits 9-11: the usual 0x4048 to 1.7 kHz, less than DMR swings (1.9 kHz).
 // To 2.5 kHz a base station at -130 to -126 dBm came with a fifth fewer wrong bits (one NRF radio, 2026-12-26).
 #define FILTER 0x4448u
@@ -291,7 +301,7 @@ static void listen(uint32_t f)
 	}
 	s_on = true;
 	s_freq = f;
-	RADIO_ProbeListen(f);
+	hear(f);
 	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));   // the receive filters off
 	BK4819_WriteRegister(0x43, FILTER);
 	BK4819_WriteRegister(0x48, 0xB3B0);                  // the chip's own sound down (its DAC gain 0): the raw signal hardly heard,

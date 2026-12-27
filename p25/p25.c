@@ -153,6 +153,16 @@ static void wait_ms(uint32_t ms)
 
 static int16_t dbm(void) { return (int16_t)((int)(BK4819_ReadRegister(0x67) & 0x1FFu) / 2 - 160); }
 
+// The wire hears the chip's audio output, which lies before the speaker's amplifier. So the amplifier stays off until there is a voice
+// (FMRX_PcmStart turns it on, FMRX_PcmStop off): no hiss between the calls. RADIO_ProbeListen turns both on, with 0 both off again.
+static void hear(uint32_t f)
+{
+	RADIO_ProbeListen(f);
+	uint16_t af = BK4819_ReadRegister(0x47);
+	RADIO_ProbeListen(0);
+	BK4819_WriteRegister(0x47, af);
+}
+
 static void listen(uint32_t f)                           // squelch open, the receive filters off, the 12.5 kHz filter
 {
 	if (!s_on) {
@@ -163,7 +173,7 @@ static void listen(uint32_t f)                           // squelch open, the re
 	}
 	s_on = true;
 	s_freq = s_now = f;
-	RADIO_ProbeListen(f);
+	hear(f);
 	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));
 	BK4819_WriteRegister(0x43, 0x4048);
 	BK4819_WriteRegister(0x48, 0xB3B0);                  // the chip's own sound down (its DAC gain 0): the raw signal hardly heard,
