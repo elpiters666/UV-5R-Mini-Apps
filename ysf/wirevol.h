@@ -5,6 +5,7 @@
 #ifndef WIREVOL_H
 #define WIREVOL_H
 #include "app/appdata.h"
+#include "driver/extflash.h"
 
 #define WV_KEY 0x31565757u                               // "WWV1"
 static uint8_t s_wv = 5u, s_wv_kept = 5u;
@@ -14,12 +15,52 @@ static const StorageFeature_t *wv_store(void)            // none on a system wit
 	return (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1);
 }
 
-static void wv_load(void)
+// A system up to 1.0.27 does not open an app's bytes when it starts it as a mode. They are then read where they lie, never written:
+// the shelf's sectors (module/shelf.h), this app's head by its name, and its last two sectors, a record in each (app/appdata.c).
+static uint8_t wv_find(const char *name)                 // 0: none
+{
+	uint32_t d[6], seq = 0;                              // the shelf's head: magic, size, crc, id.flags.sectors.0; a record's: magic, seq, key, crc, len
+	uint8_t v = 0;
+
+	for (uint32_t s = 1; s < 256u;) {
+		uint32_t at = EXTFLASH_APPS_LO + s * 4096u, n;
+		char is[12];
+		unsigned i = 0;
+
+		EXTFLASH_Read(at, (uint8_t *)d, 16);
+		n = d[3] >> 16 & 255u;
+		if (d[0] != 0x31504158u || !n || s + n > 256u) {
+			s++;
+			continue;
+		}
+		s += n;
+		EXTFLASH_Read(at + 24u, (uint8_t *)is, sizeof is);
+		while (i < sizeof is - 1u && name[i] && name[i] == is[i])
+			i++;
+		if (name[i] != is[i] || n < 3u)
+			continue;
+		for (unsigned k = 1; k < 3u; k++) {
+			uint32_t r = at + (n - k) * 4096u;
+			uint8_t b;
+
+			EXTFLASH_Read(r, (uint8_t *)d, 20);
+			EXTFLASH_Read(r + 20u, &b, 1);
+			if (d[0] == 0x31414441u && d[2] == WV_KEY && (d[4] & 0xFFFFu) == 1u && b - 1u < 9u && (!v || (int32_t)(d[1] - seq) > 0))
+				v = b, seq = d[1];
+		}
+		break;
+	}
+	return v;
+}
+
+static void wv_load(const char *name)
 {
 	const StorageFeature_t *st = wv_store();
-	uint8_t v;
+	uint8_t v = 0;
 
-	if (st && st->load(WV_KEY, &v, 1) == 1u && v - 1u < 9u)
+	if (!(st && st->load(WV_KEY, &v, 1) == 1u) && gAppMode)
+		v = wv_find(name);
+	if (v - 1u < 9u)
 		s_wv = s_wv_kept = v;
 }
 

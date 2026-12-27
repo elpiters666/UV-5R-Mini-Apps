@@ -778,7 +778,7 @@ static void vm_start(void)
 
 static void enter(void)
 {
-	wv_load();
+	wv_load("P25");
 	if (gAppMode) {                                       // as the main screen's mode
 		vm_start();
 		return;

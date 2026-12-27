@@ -1,6 +1,6 @@
 // M17: M17 read from the receive-audio wire and decoded here; the voice (Codec 2, LGPL 2.1: CODEC2-LICENSE) on the
 // speaker. Receive only. m17rx.c has the frames, dvapp.h the app (shared by four modes).
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.1"
 #define APP_MODES "M17"                                  // MODULATION offers it (system 1.0.16)
 #define APP_NEEDS "SYS_Feature"
 #include "app/userapp.h"

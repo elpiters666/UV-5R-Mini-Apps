@@ -486,7 +486,7 @@ static uint32_t s_next;
 
 static void enter(void)
 {
-	wv_load();
+	wv_load(DV_NAME);
 	s_on = s_run = s_scan = s_cont = s_stream = false;
 	if (gAppMode) {                                      // as the main screen's mode
 		vm_start();

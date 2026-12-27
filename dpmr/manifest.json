@@ -1,7 +1,7 @@
 {
   "name": "DPMR",
   "title": "dPMR",
-  "version": "1.0",
+  "version": "1.1",
   "category": "Listen",
   "description": "dPMR voice from the receive-audio wire, on the speaker. Shows who calls whom and the channel code. Scrambled calls stay silent. Receive only. MENU listens, 1 scans the memory channels and stays on a call. Or set MODULATION to DPMR and the main screen plays it on its frequency.",
   "sources": [

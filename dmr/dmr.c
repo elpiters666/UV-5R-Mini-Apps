@@ -14,7 +14,7 @@
 // bits were wrong, CUT, the frames not read, GAP, how often the speaker ran out of sound (its end counts), L, samples come too late.
 //   m         the text messages                         o   the voice on the speaker on / off (on at the start)
 //   p         voice frames to the PC as they come (@a slot, 72 bits in hex), on / off; never those of an encrypted call
-#define APP_VERSION "1.8"
+#define APP_VERSION "1.9"
 #define APP_MODE 1                                       // MODULATION offers it (system 1.0.11)
 #define APP_NEEDS "SYS_Feature"                          // the kept wire volume (and who talks: APP_ModeSay, 1.0.12)
 #include "app/userapp.h"
@@ -871,7 +871,7 @@ static void ago(char *b, uint32_t at)
 // ---- on the radio ----
 static void enter(void)
 {
-	wv_load();
+	wv_load("DMR");
 	s_last[0].any = s_last[1].any = false;
 	s_on = s_run = s_scan = s_vmode = s_follow = false;
 	s_page = s_back = s_nmap = s_mapi = s_sys = 0;

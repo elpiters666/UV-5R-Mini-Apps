@@ -17,7 +17,7 @@
 //   o         the voice on the speaker on / off (on at the start)
 // On the radio: 3 follows the strongest control channel the scan found; 9 switches 48 / 96.
 // On the radio: 1 scans the memory channels round and round, 2 sweeps 450-470 MHz, EXIT stops a scan.
-#define APP_VERSION "1.8"
+#define APP_VERSION "1.9"
 #define APP_MODES "NXDN48,NXDN96"                        // MODULATION offers both (system 1.0.16): gAppModeIdx says which
 #define APP_NEEDS "SYS_Feature"                          // the kept wire volume (and who talks: APP_ModeSay, 1.0.12)
 #include "app/userapp.h"
@@ -1015,7 +1015,7 @@ static void vm_start(void)
 
 static void enter(void)
 {
-	wv_load();
+	wv_load("NXDN");
 	if (gAppMode) {                                       // as the main screen's mode
 		vm_start();
 		return;
