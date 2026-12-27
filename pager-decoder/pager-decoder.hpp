@@ -21,7 +21,7 @@
 #include <stdbool.h>
 
 #define PAGER_RING  2048u
-#define PAGER_TEXT  48
+#define PAGER_TEXT  85                       // four rows of the screen, and the 0
 #define PAGER_KEEP  8
 
 #define PAGER_POCSAG 0
@@ -151,25 +151,28 @@ static inline uint32_t pager_bch_syn(uint32_t cw)
 
 static inline bool pager_bch_fix(uint32_t *cw)
 {
-	uint32_t syn = pager_bch_syn(*cw), a, b;
+	uint32_t syn = pager_bch_syn(*cw), r = 1;
+	uint16_t s[31];
 
 	if (!syn)
 		return true;
+	for (unsigned i = 0; i < 31u; i++) {         // what each single wrong bit leaves
+		s[i] = (uint16_t)r;
+		r <<= 1;
+		if (r & 0x400u)
+			r ^= 0x769u;
+	}
 	for (unsigned i = 0; i < 31u; i++)
-		if (pager_bch_syn(1u << i) == syn) {
+		if (s[i] == syn) {
 			*cw ^= 1u << i;
 			return true;
 		}
-	for (unsigned i = 0; i < 31u; i++) {
-		a = pager_bch_syn(1u << i);
-		for (unsigned j = i + 1u; j < 31u; j++) {
-			b = pager_bch_syn(1u << j);
-			if ((a ^ b) == syn) {
+	for (unsigned i = 0; i < 31u; i++)
+		for (unsigned j = i + 1u; j < 31u; j++)
+			if ((uint32_t)(s[i] ^ s[j]) == syn) {
 				*cw ^= (1u << i) | (1u << j);
 				return true;
 			}
-		}
-	}
 	return false;
 }
 
@@ -242,9 +245,13 @@ static inline void pager_alpha(const uint8_t *bits, unsigned n, char *t, unsigne
 	unsigned o = 0;
 
 	for (unsigned i = 0; i + 7u <= n && o + 1u < cap; i += 7u) {
-		unsigned c = 0;
-		for (unsigned b = 0; b < 7u; b++)
-			c |= (unsigned)bits[i + b] << b;      // the letter's bits came the other way round
+		unsigned c = 0, lost = 0;
+		for (unsigned b = 0; b < 7u; b++) {
+			lost |= bits[i + b] >> 1;             // from a word that could not be put right (poc_word)
+			c |= (bits[i + b] & 1u) << b;         // the letter's bits came the other way round
+		}
+		if (lost)
+			c = '?';
 		if (c < 32u || c == 127u)
 			c = ' ';
 		if (c >= 'a' && c <= 'z')
@@ -263,7 +270,7 @@ static inline void pager_numeric(const uint8_t *bits, unsigned n, char *t, unsig
 
 	for (unsigned i = 0; i + 4u <= n && o + 1u < cap; i += 4u) {
 		unsigned v = (unsigned)bits[i] << 3 | (unsigned)bits[i + 1u] << 2 | (unsigned)bits[i + 2u] << 1 | bits[i + 3u];
-		t[o++] = MAP[v];
+		t[o++] = (bits[i] | bits[i + 1u] | bits[i + 2u] | bits[i + 3u]) & 2u ? '?' : MAP[v & 15u];
 	}
 	t[o] = 0;
 	pager_trim(t, &o);
@@ -280,8 +287,27 @@ struct PagerPocsag {
 	uint32_t   cap;
 	uint32_t   last;             // samples at the last word
 	uint8_t    func, rate;
-	uint8_t    bits[224];        // the message's bits, one to a byte, as they came (32 letters)
+	uint8_t    lost;             // message words not read since the last good one
+	uint8_t    bits[7 * (PAGER_TEXT - 1)];   // the message's bits, one to a byte, as they came; 2: in a word that was lost
 	uint16_t   nbits;
+};
+
+// ---- the radio chip's own FSK modem (no wire) ----
+// The chip finds a preamble and hands over the bits from there on, in bytes; which way round (bits in a byte, polarity) is not known.
+// The sync word is looked for in all four ways, then the batches are read as they come. The chip's clock may gain or lose a bit
+// now and then, so a batch's words may slip by up to two. (The chip's set-up, and that it must find the preamble and not the sync
+// word: SP9TKN's UV-K5 firmware, which receives POCSAG with this chip. Facts only, no code of it.)
+#define PCHIP_SLIP 2
+struct PagerChip {
+	uint8_t  state;              // 0 idle, 1 looking for the sync word, 2 in the batches, 3 the chip looks for the next batch
+	uint8_t  ri, lsb, inv;
+	uint8_t  wait;               // bits since the preamble ended
+	uint8_t  first, miss;        // the first batch of a transmission; a sync word was not read
+	uint8_t  nbytes;             // the first four of them
+	uint16_t nb;
+	uint32_t srm, srl;
+	uint8_t  bb[72];             // a batch and its next sync word, first bit first
+	uint32_t locks, good, wrong, slips, e01, e10;   // e01: the chip gave 0 for a 1
 };
 
 // ---- FLEX ----
@@ -307,6 +333,7 @@ struct Pager {
 
 	PagerPocsag poc[3];
 	PagerFlex   flex;
+	PagerChip   chip;
 
 	// ---- what the app reads ----
 	unsigned pages(void) { return npage < PAGER_KEEP ? (unsigned)npage : PAGER_KEEP; }
@@ -315,6 +342,7 @@ struct Pager {
 	{
 		samples = 0;
 		syncs = bad = 0;
+		chip.locks = chip.good = chip.wrong = chip.slips = chip.e01 = chip.e10 = 0;
 		reset();
 		clear();
 	}
@@ -339,7 +367,9 @@ struct Pager {
 			poc[i].nbit = poc[i].nbits = 0;
 			poc[i].sh = 0;
 			poc[i].inv = 0;
+			poc[i].lost = 0;
 		}
+		chip.state = 0;
 		in = out = 0;
 		dropped = 0;
 		flex.pol = flex.state = flex.nfiw = flex.toggle = 0;
@@ -446,9 +476,22 @@ struct Pager {
 		if (pager_fix_pocsag(&w))
 			poc_word(r, ri, w);
 		else
-			bad++;
+			poc_lost(r);
 		r.widx++;
 		r.last = samples;
+	}
+
+	void poc_lost(PagerPocsag &r)                // its letters are said as ?, so that the ones after it stay in step
+	{
+		bad++;
+		if (r.active && r.lost < 255u)
+			r.lost++;
+	}
+
+	static void poc_push(PagerPocsag &r, uint8_t v)
+	{
+		if (r.nbits < sizeof r.bits)
+			r.bits[r.nbits++] = v;
 	}
 
 	void poc_word(PagerPocsag &r, unsigned ri, uint32_t w)
@@ -462,12 +505,11 @@ struct Pager {
 		if (w & 0x80000000u) {               // a message word
 			if (!r.active)
 				return;
-			for (int k = 19; k >= 0; k--) {
-				if (r.nbits < sizeof r.bits)
-					r.bits[r.nbits] = (uint8_t)((data >> k) & 1u);
-				if (r.nbits < 0xFFFFu)
-					r.nbits++;
-			}
+			for (; r.lost; r.lost--)
+				for (unsigned k = 0; k < 20u; k++)
+					poc_push(r, 2);
+			for (int k = 19; k >= 0; k--)
+				poc_push(r, (uint8_t)((data >> k) & 1u));
 			return;
 		}
 		poc_end(r);
@@ -476,62 +518,243 @@ struct Pager {
 		r.rate = (uint8_t)ri;
 		r.active = true;
 		r.nbits = 0;
+		r.lost = 0;
 	}
 
-	// ---- the radio chip's own FSK modem (no wire) ----
-	// The chip hands over the bytes after its sync word; which way round they came is not known, so the order that makes the
-	// most codewords pass BCH is taken (either data polarity too). 12 good words of 16 is a page batch. A full batch has no
-	// idle word, and then both polarities can pass BCH: a tie goes to the polarity the chip's INV bit says.
-	bool modem_batch(const uint8_t *b, unsigned n, unsigned ri, bool chip_inv = false)
+	// ---- the chip's modem ----
+	void chip_start(unsigned ri)                 // it found a preamble
 	{
-		unsigned words = n / 4u, best = 0, bestk = 0;
-		PagerPocsag &r = poc[ri];
+		PagerChip &c = chip;
 
-		if (words > 16u)
-			words = 16u;
-		if (words < 8u || ri > 2u)
-			return false;
-		for (unsigned k = 0; k < 4u; k++) {
-			unsigned good = 0, idle = 0;
-			for (unsigned i = 0; i < words; i++) {
-				uint32_t w = (uint32_t)b[4u * i] << 24 | (uint32_t)b[4u * i + 1u] << 16 |
-				             (uint32_t)b[4u * i + 2u] << 8 | b[4u * i + 3u];
-				if (k & 1u)
-					w = pager_rev32(w);
-				if (k & 2u)
-					w = ~w;
-				if (w == 0x7A89C197u)
-					idle++;
-				if (pager_fix_pocsag(&w))
-					good++;
-			}
-			unsigned score = good * 64u + idle;
-			bool inv = (k & 2u) != 0, best_inv = (bestk & 2u) != 0;
-			if (score > best || (score == best && inv == chip_inv && best_inv != chip_inv)) {
-				best = score;
-				bestk = k;
+		c.state = 1;
+		c.ri = (uint8_t)ri;
+		c.srm = c.srl = 0;
+		c.wait = 0;
+		c.nbytes = c.nb = 0;
+		c.first = 1;
+		c.miss = 0;
+	}
+
+	void chip_resume(void)                       // it found the sync word of the next batch (its packets are 256 bytes)
+	{
+		chip.state = 2;
+		chip.nb = 0;
+	}
+
+	// the sync word as the chip will hand it over in this transmission
+	uint32_t chip_word(void)
+	{
+		uint32_t w = 0x7CD215D8u;
+
+		if (chip.lsb) {                          // the bits of each byte the other way round
+			w = pager_rev32(w);
+			w = w << 24 | (w << 8 & 0xFF0000u) | (w >> 8 & 0xFF00u) | w >> 24;
+		}
+		return chip.inv ? ~w : w;
+	}
+
+	// a byte from the chip; false: the transmission is over, or it was none
+	bool chip_byte(uint8_t by)
+	{
+		PagerChip &c = chip;
+
+		for (unsigned i = 0; i < 8u && (c.state == 1u || c.state == 2u); i++) {
+			unsigned m = by >> (7u - i) & 1u, l = by >> i & 1u;
+			if (c.state == 1u)
+				chip_look(m, l);
+			else
+				chip_bit((c.lsb ? l : m) ^ c.inv);
+		}
+		if (c.nbytes < 4u)
+			c.nbytes++;
+		return c.state != 0u;
+	}
+
+	void chip_look(unsigned m, unsigned l)
+	{
+		PagerChip &c = chip;
+
+		c.srm = c.srm << 1 | m;
+		c.srl = c.srl << 1 | l;
+		for (unsigned v = 0; v < 2u; v++) {
+			unsigned d = pager_popcount((v ? c.srl : c.srm) ^ 0x7CD215D8u);
+			if (d <= 3u || d >= 29u) {
+				c.lsb = (uint8_t)v;
+				c.inv = d >= 29u;
+				c.state = 2;
+				c.nb = 0;
+				c.locks++;
+				syncs++;
+				return;
 			}
 		}
-		if (best / 64u < 8u || best / 64u * 4u < words * 3u)
-			return false;
-		r.batch = 1;
-		r.sh = 0;
-		r.nbit = 0;
-		for (unsigned i = 0; i < words; i++) {
-			uint32_t w = (uint32_t)b[4u * i] << 24 | (uint32_t)b[4u * i + 1u] << 16 |
-			             (uint32_t)b[4u * i + 2u] << 8 | b[4u * i + 3u];
-			if (bestk & 1u)
-				w = pager_rev32(w);
-			if (bestk & 2u)
-				w = ~w;
+		// 1010... goes on, a wrong bit here and there; when it is over, the sync word has to come at once
+		if (pager_popcount((c.srm ^ c.srm >> 1) & 0x7FFFFFFFu) >= 22u || c.nbytes < 4u)
+			c.wait = 0;
+		else if (++c.wait > 44u)
+			c.state = 0;
+	}
+
+	uint32_t chip_at(int at)                     // 32 bits of the batch from bit at on
+	{
+		uint32_t w = 0;
+
+		for (int i = at; i < at + 32; i++)
+			w = w << 1 | (i >= 0 && i < (int)chip.nb ? chip.bb[i >> 3] >> (7 - (i & 7)) & 1u : 0u);
+		return w;
+	}
+
+	static int chip_fix(uint32_t *w)             // how many bits were wrong; 3: more than can be put right
+	{
+		uint32_t was = *w;
+
+		if (!pager_fix_pocsag(w) || pager_popcount(was ^ *w) > 2u) {
+			*w = was;
+			return 3;
+		}
+		return (int)pager_popcount(was ^ *w);
+	}
+
+	void chip_bit(unsigned b)
+	{
+		PagerChip &c = chip;
+
+		if (b)
+			c.bb[c.nb >> 3] |= (uint8_t)(0x80u >> (c.nb & 7u));
+		else
+			c.bb[c.nb >> 3] &= (uint8_t)~(0x80u >> (c.nb & 7u));
+		if (++c.nb < 512u + 32u + 2u * PCHIP_SLIP)
+			return;
+		int off = chip_batch(16);
+		if (off == -99) {                        // noise
+			chip_over();
+			return;
+		}
+		// the sync word before the next batch, where the last words were or up to two bits beside it
+		static const int8_t TRY[5] = { 0, 1, -1, 2, -2 };
+		int next = -1;
+		for (unsigned limit = 1; limit <= 3u && next < 0; limit += 2u)
+			for (unsigned k = 0; k < 5u && next < 0; k++)
+				if (pager_popcount(chip_at(512 + off + TRY[k]) ^ 0x7CD215D8u) <= limit)
+					next = 512 + off + TRY[k];
+		if (next >= 0) {
+			c.miss = 0;
+		} else if (!c.miss) {                    // not read: one batch more, which must be a good one (a fade over the sync word)
+			c.miss = 1;
+			next = 512 + off;
+		} else {
+			chip_over();
+			return;
+		}
+		next += 32;
+		uint16_t rest = (uint16_t)((int)c.nb > next ? (int)c.nb - next : 0);
+		uint32_t w = chip_at(next);
+		c.nb = rest;
+		for (unsigned i = 0; i < 4u; i++)
+			c.bb[i] = (uint8_t)(w >> (24u - 8u * i));
+	}
+
+	// The first n words of the batch. How far they had slipped at the end, or -99: this is noise, nothing taken from it.
+	int chip_batch(unsigned n)
+	{
+		PagerChip &c = chip;
+		PagerPocsag &r = poc[c.ri];
+		enum { W = 2 * PCHIP_SLIP + 1 };
+		static const uint8_t COST[4] = { 0, 1, 3, 5 };
+		uint32_t w[16];
+		uint8_t  e[16], from[16][W];
+		int8_t   at[16];
+		unsigned sum[W], slips = 0, best = 0;
+
+		// A quarter of all wrong places passes for a word with two wrong bits, so no word is judged alone: the way through the batch
+		// that costs least, where a bit gained or lost costs as much as a bad word.
+		for (unsigned k = 0; k < W; k++)
+			sum[k] = k == PCHIP_SLIP ? 0u : 4u;
+		for (unsigned i = 0; i < n; i++) {
+			unsigned now[W];
+			for (unsigned k = 0; k < W; k++) {
+				uint32_t v = chip_at((int)(32u * i + k) - PCHIP_SLIP);
+				unsigned f = k;
+				for (unsigned m = 0; m < W; m++)
+					if (sum[m] + (m == k ? 0u : 4u) < sum[f] + (f == k ? 0u : 4u))
+						f = m;
+				from[i][k] = (uint8_t)f;
+				now[k] = sum[f] + (f == k ? 0u : 4u) + COST[chip_fix(&v)];
+			}
+			for (unsigned k = 0; k < W; k++)
+				sum[k] = now[k];
+		}
+		if (n == 16u && c.nb >= 512u + 32u + 2u * PCHIP_SLIP)   // the next sync word, if there is one, says the same
+			for (unsigned k = 0; k < W; k++) {
+				unsigned d = pager_popcount(chip_at((int)(512u + k) - PCHIP_SLIP) ^ 0x7CD215D8u);
+				sum[k] += d > 5u ? 5u : d;
+			}
+		best = PCHIP_SLIP;
+		for (unsigned k = 0; k < W; k++)
+			if (sum[k] < sum[best])
+				best = k;
+		unsigned cost = 0, k = best;
+		for (unsigned i = n; i--; k = from[i][k]) {
+			at[i] = (int8_t)((int)k - PCHIP_SLIP);
+			slips += from[i][k] != k;
+			w[i] = chip_at((int)(32u * i) + at[i]);
+			e[i] = (uint8_t)chip_fix(&w[i]);
+			cost += COST[e[i]];
+		}
+		if ((c.first || c.miss) && cost > n * (n < 8u ? 2u : 3u))
+			return -99;
+		unsigned most = cost > n * 2u ? 2u : 3u; // mostly noise (a fade): only the words nearly right count
+		c.first = 0;
+		c.slips += slips;
+		r.batch = 0;
+		for (unsigned i = 0; i < n; i++) {
 			r.widx = (uint8_t)i;
-			if (pager_fix_pocsag(&w))
-				poc_word(r, ri, w);
-			else
-				bad++;
+			if (e[i] < most) {
+				uint32_t d = e[i] ? w[i] ^ chip_at((int)(32u * i) + at[i]) : 0u;
+				if (!slips)                      // which way the wrong bits went, as the chip gave them: its threshold is off
+					for (unsigned k = 0; d && k < 32u; k++)
+						if (d >> k & 1u)
+							((w[i] >> k & 1u) ^ c.inv ? c.e01 : c.e10)++;
+				c.good++;
+				if (e[i] == 2u && pager_popcount(chip_at((int)(32u * i) + at[i]) ^ 0x7A89C197u) <= 5u)
+					w[i] = 0x7A89C197u;                  // more likely an idle word with a few bits wrong
+				poc_word(r, c.ri, w[i]);
+			} else {
+				c.wrong++;
+				poc_lost(r);
+			}
 		}
 		r.last = samples;
-		return true;
+		return (int)best - PCHIP_SLIP;
+	}
+
+	void chip_break(void)                        // the chip's packet is over, the transmission is not: the rest of this batch is lost
+	{
+		PagerChip &c = chip;
+		unsigned n = c.nb / 32u > 16u ? 16u : c.nb / 32u;
+
+		if (c.state != 2u)
+			return;
+		if (n && c.nb < 512u + 32u && chip_batch(n) == -99) {
+			c.state = 0;
+			return;
+		}
+		if (c.nb < 512u)
+			for (; n < 16u; n++)
+				poc_lost(poc[c.ri]);
+		c.state = 3;
+		c.nb = 0;
+	}
+
+	void chip_over(void)                         // the transmission is over: what there is of the last batch, then the page
+	{
+		PagerChip &c = chip;
+
+		if (c.state == 2u && c.nb >= 32u && c.nb < 512u + 32u)
+			(void)chip_batch(c.nb / 32u > 16u ? 16u : c.nb / 32u);
+		if (c.state >= 2u)
+			poc_end(poc[c.ri]);
+		c.state = 0;
 	}
 
 	void poc_end(PagerPocsag &r)
@@ -543,7 +766,7 @@ struct Pager {
 		if (!r.active)
 			return;
 		r.active = false;
-		len = r.nbits > sizeof r.bits ? sizeof r.bits : r.nbits;
+		len = r.nbits;
 		if (!len) {
 			add_page(r.cap, PAGER_POCSAG, PAGER_TONE, RATE[r.rate], r.func, "");
 			return;
@@ -828,7 +1051,7 @@ struct Pager {
 	void expire(void)
 	{
 		for (unsigned i = 0; i < 3u; i++)
-			if (poc[i].active && samples - poc[i].last > 48000u)
+			if (poc[i].active && !(chip.state && chip.ri == i) && samples - poc[i].last > 48000u)
 				poc_end(poc[i]);
 	}
 

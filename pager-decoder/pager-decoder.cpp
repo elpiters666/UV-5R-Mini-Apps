@@ -1,28 +1,31 @@
 // PAGER: POCSAG (512, 1200, 2400 bits/s) and FLEX (1600, 3200, 6400 bits/s), receive only.
 //
-// Two ways in. The receive-audio wire (PC6, pin 34; the system's sampler, WIRE_Start) gives every rate and both protocols. Without
-// it, the radio chip's own FSK modem can receive POCSAG at 512, 1200 or 2400: its packet mode, sync word set to POCSAG's and 64
-// bytes read after it (one batch), as the firmware's TEXT app uses the same modem. FLEX and the 2/4-level rates still need the wire. The chip
-// path is experimental: its register values are the ones the firmware's TEXT app uses for the same modem; tried on a radio, but no
-// POCSAG page heard yet.
+// Two ways in. POCSAG comes through the radio chip's own FSK modem (BK4819, FD6818): no wire, nothing to solder. The chip waits for the
+// preamble and hands over the bits after it; pager-decoder.hpp finds the sync word and the batches in them. FLEX needs the
+// receive-audio wire (PC6, pin 34; the system's sampler, WIRE_Start), and with it POCSAG can come that way too (key 1).
 //
 // On the radio:  MENU listens on the side's frequency (again: stops)     UP / DOWN tune (stopped: pages)
 //                1 both, 2 POCSAG only, 3 FLEX only                     4 / 6 older, newer page
-//                7 the chip modem's rate: 512, 1200, 2400              # clears the pages
+//                7 the chip modem's rate: 512, 1200, 2400, all in turn, kept    # clears the pages
 //                EXIT stops, or leaves
 // Or set MODULATION to POCSAG or FLEX and the main screen reads the pages on its frequency, saying each one in a line at the
 // bottom (APP_ModeSay), as other radios show who talks.
+// From the PC (radiomon `!app ...`), to try the chip's set-up on a signal:  f F  listen on F (10 Hz units)   x  stop   s  the counts
+//   r 0..3  the rate   v 0..7  REG_58's gain and bits 6-7   k 0/1  the receive filters off / on   o N  N x 10 Hz beside the frequency   d  the bytes as they come
 #include "app/userapp.h"
 extern "C" {                                             // the chip's header has no C++ guards of its own
 #include "driver/bk4819.h"
 #include "driver/system.h"
 #include "driver/wire.h"
+#include "driver/extflash.h"
+#include "app/appdata.h"
+#include "app/monitor.h"
 }
 #include "pager-decoder.hpp"
 
-#define APP_VERSION "0.5"
+#define APP_VERSION "0.6"
 #define APP_MODES "POCSAG,FLEX"                          // MODULATION offers both (system 1.0.16): gAppModeIdx says which
-#define APP_NEEDS "APP_ModeSay,gAppModeIdx,APP_Background"   // 1.0.12, and the mode and the big run slot (1.0.16, 1.0.18)
+#define APP_NEEDS "SYS_Feature"                          // 1.0.22
 
 extern "C" {
 void *malloc(size_t n);
@@ -30,10 +33,6 @@ void free(void *p);
 }
 
 #define CHIP_FLAGS  (BK4819_INT_FSK_SYNC | BK4819_INT_FSK_FULL | BK4819_INT_FSK_RX_DONE)
-#define CHIP_CLEAR  0x4008u                              // REG_59: clear the receive FIFO, 32-bit sync word
-#define CHIP_RX     0x1008u                              // REG_59: receive on, 32-bit sync word
-#define CHIP_INV    0x0400u                              // REG_59: the data turned round
-
 static Pager   *s_pager;
 static bool     s_on, s_run, s_vmode, s_wire, s_chip, s_no_path;
 static uint32_t s_freq, s_next, s_seen, s_vm_ms, s_regs_ms, s_last_ms;
@@ -41,16 +40,20 @@ static uint8_t  s_mode;                                  // 0 both, 1 POCSAG, 2 
 static uint8_t  s_row, s_sel;
 static uint16_t s_keep2b, s_keep43, s_keep47, s_keep48;
 
-// the chip's FSK modem: POCSAG's sync word, 64 bytes after it (16 codewords), no CRC of the chip's own
+// The chip's FSK modem. What matters (SP9TKN's UV-K5 firmware, whose author receives POCSAG with this chip; 0.5 and before did it
+// otherwise and never read a page): the modem is off while its clock is set, or it keeps the old one; its receive gain (REG_58
+// bits 8-9) is 3; it waits for the preamble; the packet is as long as it can be.
 static const uint16_t CHIP_RATE[3] = { 512, 1200, 2400 };
 static const uint16_t CHIP_R72[3] = { 5286, 12389, 24779 };   // baud x 10.32444, as the chip's tone/rate word
-static const uint16_t CHIP_R58[3] = { 0x00C1, 0x00C1, 0x00C9 };   // plain FSK; the wider filter for 2400
-static const uint16_t CHIP_TAIL[3] = { 1500, 700, 450 };      // ms with no word: the packet is over
-static uint8_t  s_chip_rate = 1;                          // 1200
-static uint16_t s_chip_inv;                               // REG_59's invert bit
-static uint16_t s_chip_w[32];
-static uint8_t  s_chip_n, s_chip_got;
-static uint32_t s_chip_ms, s_chip_arm_ms, s_chip_syncs;
+static const uint8_t  CHIP_TURN[3] = { 110, 60, 40 };         // ms on each when all are tried: the preamble is 576 bits at least
+#define CHIP_ALL 3u
+static uint8_t  s_chip_rate = 1, s_rate_kept = 1;         // 1200; CHIP_ALL: in turn
+static uint8_t  s_chip_ri, s_chip_var = 3, s_filters = 1;
+static int32_t  s_offset;                                 // 10 Hz units
+static bool     s_dump;
+static uint32_t s_chip_ms, s_chip_words, s_chip_syncs, s_chip_late;
+static uint32_t s_poll_ms;                                // the last turn
+static bool     s_chip_exact;                             // s_chip_ms is right to a few bits
 
 static uint32_t ms(void)                                 // the app's clock stands still while it holds the radio: this one runs
 {
@@ -66,7 +69,77 @@ static uint32_t ms(void)                                 // the app's clock stan
 	return total;
 }
 
+// ---- the rate, kept ----
+#define KEEP_KEY 0x31524750u                             // "PGR1"
+static const StorageFeature_t *store(void) { return (const StorageFeature_t *)SYS_Feature(SYS_FEATURE_STORE, 1); }
+
+// A system up to 1.0.27 does not open an app's bytes when it starts it as a mode: read where they lie then (as wirevol.h in the voice
+// apps): the shelf's sectors (module/shelf.h), this app's head by its name, a record in each of its last two (app/appdata.c)
+static uint8_t kept_find(void)
+{
+	uint32_t d[5], seq = 0;
+	uint8_t v = 0xFF, b;
+	char is[8];
+
+	for (uint32_t s = 1, n; s < 256u; s += n) {
+		uint32_t at = EXTFLASH_APPS_LO + s * 4096u;
+		EXTFLASH_Read(at, (uint8_t *)d, 16);
+		n = d[3] >> 16 & 255u;
+		if (d[0] != 0x31504158u || !n || s + n > 256u) {
+			n = 1;
+			continue;
+		}
+		EXTFLASH_Read(at + 24u, (uint8_t *)is, sizeof is);
+		if (n < 3u || is[0] != 'P' || is[1] != 'A' || is[2] != 'G' || is[3] != 'E' || is[4] != 'R' || is[5])
+			continue;
+		for (unsigned k = 1; k < 3u; k++) {
+			uint32_t r = at + (n - k) * 4096u;
+			EXTFLASH_Read(r, (uint8_t *)d, 20);
+			EXTFLASH_Read(r + 20u, &b, 1);
+			if (d[0] == 0x31414441u && d[2] == KEEP_KEY && (d[4] & 0xFFFFu) == 1u && b <= CHIP_ALL && (v == 0xFF || (int32_t)(d[1] - seq) > 0))
+				v = b, seq = d[1];
+		}
+		break;
+	}
+	return v;
+}
+
+static void kept_load(void)
+{
+	const StorageFeature_t *st = store();
+	uint8_t v = 0xFF;
+
+	if (!(st && st->load(KEEP_KEY, &v, 1) == 1u) && gAppMode)
+		v = kept_find();
+	if (v <= CHIP_ALL)
+		s_chip_rate = s_rate_kept = v;
+}
+
+static void kept_save(void)
+{
+	const StorageFeature_t *st = store();
+
+	if (st && s_chip_rate != s_rate_kept && st->save(KEEP_KEY, &s_chip_rate, 1) == 1u)
+		s_rate_kept = s_chip_rate;
+}
+
 // ---- the receiver, held by the app ----
+// The chip's own sound is down (its DAC gain 0) and not at zero: 0.4 and 0.5 had REG_48 at 0xB00F, which is no level at all. The speaker's
+// amplifier stays off: RADIO_ProbeListen turns it and the chip's output on, with 0 both off again, and the output is put back.
+static void regs(void)
+{
+	uint16_t r = (uint16_t)(s_wire || !s_filters ? s_keep2b | 0x0700u : s_keep2b);   // the wire wants the square waves as they are
+
+	if (BK4819_ReadRegister(0x2B) != r)
+		BK4819_WriteRegister(0x2B, r);
+	if (BK4819_ReadRegister(0x43) != 0x4048u)
+		BK4819_WriteRegister(0x43, 0x4048);              // 12.5 kHz: on the wide filter the modem gets half the signal
+	if (BK4819_ReadRegister(0x47) != 0x6140u)
+		BK4819_WriteRegister(0x47, 0x6140);              // AF FM at the chip's output
+	if (BK4819_ReadRegister(0x48) != 0xB3B0u)
+		BK4819_WriteRegister(0x48, 0xB3B0);
+}
+
 static void listen(uint32_t f)
 {
 	if (!s_on) {
@@ -78,11 +151,9 @@ static void listen(uint32_t f)
 	}
 	s_on = true;
 	s_freq = f;
-	RADIO_ProbeListen(f);                                // s_listen stays true: the receive priority must not retune the chip
-	BK4819_WriteRegister(0x47, 0x6140);                  // AF FM at the chip's output
-	BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));   // the receive filters off: the pages' square waves stay
-	BK4819_WriteRegister(0x43, 0x4048);                  // 12.5 kHz
-	BK4819_WriteRegister(0x48, 0xB00F);                  // the AF DAC at zero: the speaker is quiet
+	RADIO_ProbeListen((uint32_t)((int32_t)f + s_offset));
+	RADIO_ProbeListen(0);
+	regs();
 }
 
 static void quiet(void)
@@ -106,33 +177,48 @@ static void tap(const int16_t *x, uint32_t n)            // in the wire's interr
 // ---- the chip's own FSK modem: POCSAG without the wire ----
 static bool chip_armed(void)
 {
-	return (BK4819_ReadRegister(0x3F) & CHIP_FLAGS) == CHIP_FLAGS && (BK4819_ReadRegister(0x58) & 1u);
+	return (BK4819_ReadRegister(0x3F) & CHIP_FLAGS) == CHIP_FLAGS && (BK4819_ReadRegister(0x58) & 1u) &&
+	       BK4819_ReadRegister(0x72) == CHIP_R72[s_chip_ri];
 }
 
-static void chip_arm(void)                               // after a batch, or when the radio took the chip back
+static void chip_wait(uint32_t word)                     // its FIFO cleared, and looking for these 32 bits
 {
-	BK4819_WriteRegister(0x70, 0x00E0);                  // tone 2 on, its gain 96: the FSK path's
-	BK4819_WriteRegister(0x72, CHIP_R72[s_chip_rate]);
-	BK4819_WriteRegister(0x58, CHIP_R58[s_chip_rate]);    // plain FSK, receive, on
-	BK4819_WriteRegister(0x5A, 0x7CD2);                  // POCSAG's sync word 0x7CD215D8
-	BK4819_WriteRegister(0x5B, 0x15D8);
-	BK4819_WriteRegister(0x5C, 0x5625);                  // no CRC of the chip's
-	BK4819_WriteRegister(0x5D, 64u << 8);                // 64 bytes: the 16 codewords of a batch
-	BK4819_WriteRegister(0x5E, 64u << 3 | 4u);
-	BK4819_WriteRegister(0x3F, (uint16_t)(BK4819_ReadRegister(0x3F) | CHIP_FLAGS));
+	BK4819_WriteRegister(0x5A, (uint16_t)(word >> 16));
+	BK4819_WriteRegister(0x5B, (uint16_t)word);
 	(void)BK4819_TakeFlags(CHIP_FLAGS);
-	BK4819_WriteRegister(0x59, (uint16_t)(CHIP_CLEAR | s_chip_inv));
-	BK4819_WriteRegister(0x59, (uint16_t)(CHIP_RX | s_chip_inv));
+	BK4819_WriteRegister(0x59, 0x4008);                  // clear the FIFO; a 32-bit sync word
+	BK4819_WriteRegister(0x59, 0x1008);                  // receive
+	s_chip_ms = ms();
+	s_chip_words = 0;
+	s_chip_exact = false;
+}
+
+static void chip_arm(void)                               // set up from nothing, for a preamble
+{
+	uint16_t v = s_chip_var;
+
+	if (s_chip_rate != CHIP_ALL)
+		s_chip_ri = s_chip_rate;
+	BK4819_WriteRegister(0x59, 0);                       // off first: the modem takes its clock from REG_72 only when it is turned on
+	BK4819_WriteRegister(0x58, 0);
+	BK4819_WriteRegister(0x70, 0x00E0);                  // tone 2 on, its gain 96: the FSK path's clock
+	BK4819_WriteRegister(0x72, CHIP_R72[s_chip_ri]);
+	// plain FSK, the wider filter for 2400, a preamble of 0xAA, receive gain 3, bits 6-7 as Beken's examples have them
+	BK4819_WriteRegister(0x58, (uint16_t)((v & 4u ? 0u : 3u << 8) | (v & 3u) << 6 | 3u << 4 | (s_chip_ri == 2u ? 1u << 1 : 0u) | 1u));
+	BK4819_WriteRegister(0x5C, 0x5625);                  // no CRC of the chip's
+	BK4819_WriteRegister(0x5E, 64u << 3 | 4u);           // a word from it every four
+	BK4819_WriteRegister(0x5D, 0xFFE0);                  // the longest packet; written after REG_58, which clears it
+	BK4819_WriteRegister(0x3F, (uint16_t)(BK4819_ReadRegister(0x3F) | CHIP_FLAGS));
 	s_chip = true;
-	s_chip_n = 0;
-	s_chip_got = 0;
-	s_chip_ms = s_chip_arm_ms = ms();
+	chip_wait(0xAAAAAAAAu);
 }
 
 static void chip_off(void)
 {
 	if (!s_chip)
 		return;
+	if (s_pager)
+		s_pager->chip_over();
 	BK4819_WriteRegister(0x59, 0x4000);
 	BK4819_WriteRegister(0x58, 0);
 	BK4819_WriteRegister(0x70, 0);
@@ -141,54 +227,114 @@ static void chip_off(void)
 	s_chip = false;
 }
 
-static void chip_batch(void)
+static bool chip_read(void)                              // four words, the low byte of each first; false: no more to come
 {
-	uint8_t b[64];
+	uint8_t b[8];
+	bool go = true;
 
-	for (unsigned i = 0; i < s_chip_n; i++) {            // the FIFO's low byte came first
-		b[2u * i] = (uint8_t)s_chip_w[i];
-		b[2u * i + 1u] = (uint8_t)(s_chip_w[i] >> 8);
+	for (unsigned i = 0; i < 8u; i += 2u) {
+		uint16_t w = BK4819_ReadRegister(0x5F);
+		b[i] = (uint8_t)w;
+		b[i + 1u] = (uint8_t)(w >> 8);
 	}
-	s_pager->modem_batch(b, s_chip_n * 2u, s_chip_rate, (s_chip_inv & CHIP_INV) != 0);
-	s_chip_n = 0;
+	s_chip_words += 4u;
+	if (s_dump) {
+		static const char H[] = "0123456789ABCDEF";
+		char t[24], *o = Put(t, "@b ");
+		for (unsigned i = 0; i < 8u; i++) {
+			*o++ = H[b[i] >> 4];
+			*o++ = H[b[i] & 15u];
+		}
+		*o = 0;
+		MON_Line(t);
+	}
+	for (unsigned i = 0; i < 8u && go; i++)
+		go = s_pager->chip_byte(b[i]);
+	return go;
+}
+
+static void chip_count(uint32_t words)                   // so many words have come by now
+{
+	uint32_t rate = CHIP_RATE[s_chip_ri];
+
+	s_chip_ms = ms() - words * 16000u / rate;
 }
 
 static void chip_poll(void)
 {
-	uint32_t now;
+	uint32_t now, bits, due, turn;
 	uint16_t f;
-	uint8_t n;
+	uint8_t st;
 
 	if (!s_chip || !s_pager)
 		return;
-	now = ms();
-	if (!chip_armed()) {                                 // RADIO_Apply or another app wrote them
+	if (!chip_armed()) {                                 // RADIO_Apply or a tone wrote them
+		s_pager->chip_over();
 		chip_arm();
 		return;
 	}
 	f = BK4819_TakeFlags(CHIP_FLAGS);
-	if (f & BK4819_INT_FSK_SYNC) {
+	now = ms();
+	turn = (now - s_poll_ms) * CHIP_RATE[s_chip_ri] / 1000u;
+	s_poll_ms = now;
+	st = s_pager->chip.state;
+	if ((f & BK4819_INT_FSK_SYNC) && (st == 0u || st == 3u)) {
 		s_chip_syncs++;
-		s_chip_got = 1;
-		s_chip_n = 0;
 		s_chip_ms = now;
+		s_chip_words = 0;
+		s_chip_exact = false;
+		if (st)
+			s_pager->chip_resume();
+		else
+			s_pager->chip_start(s_chip_ri);
+		st = s_pager->chip.state;
 	}
-	if (f & (BK4819_INT_FSK_FULL | BK4819_INT_FSK_RX_DONE)) {
-		n = (f & BK4819_INT_FSK_RX_DONE) ? 32u : 4u;
-		while (n-- && s_chip_n < 32u)
-			s_chip_w[s_chip_n++] = BK4819_ReadRegister(0x5F);
-		s_chip_ms = now;
+	bits = (now - s_chip_ms) * CHIP_RATE[s_chip_ri] / 1000u;
+	if (st == 0u) {
+		if (s_chip_rate == CHIP_ALL && now - s_chip_ms >= CHIP_TURN[s_chip_ri]) {
+			s_chip_ri = (uint8_t)((s_chip_ri + 1u) % 3u);
+			chip_arm();
+		}
+		return;
 	}
-	if (s_chip_n >= 32u) {
-		chip_batch();
-		chip_arm();
-	} else if (s_chip_got && now - s_chip_ms > CHIP_TAIL[s_chip_rate]) {
-		if (s_chip_n >= 16u)
-			chip_batch();
-		chip_arm();
-	} else if (!s_chip_got && now - s_chip_arm_ms > 3000u) {
-		s_chip_inv ^= CHIP_INV;                          // no sync: try the other polarity
-		chip_arm();
+	if (st == 3u) {                                      // the next batch's sync word is a batch away at most
+		if (bits > 700u) {
+			s_pager->chip_over();
+			chip_arm();
+		}
+		return;
+	}
+	// The flag comes when four words are there; a slow turn leaves more in the FIFO, which holds eight. So each flag sets our count of
+	// the bits since the preamble (four words more than we read have come), and the clock says when there are four again.
+	if ((f & BK4819_INT_FSK_FULL) && bits < 16u * (s_chip_words + 4u)) {
+		chip_count(s_chip_words + 4u);
+		bits = 16u * (s_chip_words + 4u);
+	}
+	due = bits > 6u ? (bits - 6u) / 16u : 0;             // our clock is good to a millisecond or two; an empty FIFO must not be read
+	for (bool flag = f & BK4819_INT_FSK_FULL; flag || due >= s_chip_words + 4u + (due >> 8); flag = false) {
+		if (!flag)
+			s_chip_late++;
+		if (!chip_read()) {
+			chip_arm();
+			return;
+		}
+	}
+	// The main loop is so slow that the FIFO nearly fills in a turn: the count must be right from the start, so the flag is waited for,
+	// once a transmission (27 ms at 2400, 54 at 1200).
+	if (!s_chip_exact && turn > 40u && !(f & BK4819_INT_FSK_RX_DONE)) {
+		uint32_t most = 64000u / CHIP_RATE[s_chip_ri] + 1u;
+		bool came = false;
+		while (!came && ms() - now <= most)
+			came = BK4819_TakeFlags(BK4819_INT_FSK_FULL) != 0;
+		chip_count(s_chip_words + (came ? 4u : 8u));     // none: there were four or more all the time
+		s_chip_exact = true;
+	}
+	if (f & BK4819_INT_FSK_RX_DONE) {                    // its packet is full: on with the next batch
+		s_pager->chip_break();
+		if (s_pager->chip.state == 3u)
+			chip_wait(s_pager->chip_word());
+		else
+			chip_arm();
 	}
 }
 
@@ -221,8 +367,8 @@ static void start(uint32_t f)
 	if (!s_pager)
 		return;
 	s_pager->init();
+	s_wire = s_mode == 1u ? false : WIRE_Start(tap);    // POCSAG alone uses the chip's modem alone
 	listen(f);
-	s_wire = s_mode == 1u ? false : WIRE_Start(tap);    // POCSAG alone can use the chip's modem alone
 	if (s_mode == 2u && !s_wire) {                       // FLEX has no path without the wire
 		quiet();
 		s_no_path = true;
@@ -245,19 +391,6 @@ static void start(uint32_t f)
 // The system enters the app with gAppMode set and leaves it at once; the app goes on in the background: the wire's samples and the
 // chip's modem through the decoder, each page said in a line on the main screen. Ended (tick(false)) when another app opens or the
 // side, its mode or frequency changes; the radio's own settings back with RADIO_Apply.
-static void vm_regs(void)                                // the receive filters off, 12.5 kHz, the chip's own sound down; again after the radio
-{
-	uint16_t r = BK4819_ReadRegister(0x2B);
-
-	if ((r & 0x0700u) != 0x0700u)
-		BK4819_WriteRegister(0x2B, (uint16_t)(r | 0x0700u));
-	if (BK4819_ReadRegister(0x43) != 0x4048u)
-		BK4819_WriteRegister(0x43, 0x4048);
-	BK4819_WriteRegister(0x47, 0x6140);
-	if (BK4819_ReadRegister(0x48) != 0xB00Fu)
-		BK4819_WriteRegister(0x48, 0xB00F);
-}
-
 static void vm_end(void)
 {
 	if (!s_vmode)
@@ -318,7 +451,7 @@ static void vm_tick(bool run)
 	}
 	if (ms() - s_vm_ms >= 250u) {
 		s_vm_ms = ms();
-		vm_regs();
+		regs();
 	}
 }
 
@@ -331,12 +464,10 @@ static void vm_start(void)
 	s_mode = gAppModeIdx ? 2u : 1u;
 	s_seen = 0;
 	s_chip_syncs = 0;
-	s_chip_inv = 0;
 	s_last_ms = ms();
 	s_regs_ms = ms();
-	listen(APP_Vfo()->freq);
-	vm_regs();
 	s_wire = s_mode == 1u ? false : WIRE_Start(tap);
+	listen(APP_Vfo()->freq);
 	if (s_mode == 1u)
 		chip_arm();
 	if (!s_wire && s_mode == 2u) {                       // FLEX has no path without the wire
@@ -423,7 +554,7 @@ static void draw_row(void)
 			color = COLOR_DIM;
 		}
 		break;
-	case 3: case 4: case 5:
+	case 3: case 4: case 5: case 6:
 		if (pg) {
 			unsigned at = (unsigned)(s_row - 3u) * 21u, i = 0;
 			for (unsigned n = 0; pg->text[n] && i < 21u; n++)
@@ -433,7 +564,7 @@ static void draw_row(void)
 			color = COLOR_TEXT;
 		}
 		break;
-	case 6:
+	case 7:
 		if (pg) {
 			char *o = PutInt(Put(b, "PAGE "), s_sel + 1);
 			o = PutInt(Put(o, " OF "), (int)np);
@@ -445,21 +576,12 @@ static void draw_row(void)
 			color = COLOR_DIM;
 		}
 		break;
-	case 7:
-		if (s_pager) {
-			char *o = PutInt(Put(b, "PAGES "), (int)np);
-			o = PutInt(Put(o, "  WIRE "), (int)s_pager->syncs);
-			(void)o;
-		}
+	case 8: {                                            // the modem: its rate, preambles found, sync words found in them
+		char *o = Put(b, "7:");
+		o = s_chip_rate == CHIP_ALL ? Put(o, "ALL") : PutInt(o, CHIP_RATE[s_chip_rate]);
+		if (s_chip && s_pager)
+			PutInt(Put(PutInt(Put(o, " PRE "), (int)s_chip_syncs), " SYN "), (int)s_pager->chip.locks);
 		color = COLOR_DIM;
-		break;
-	case 8: {
-		char *o = PutInt(Put(b, "CHIP "), CHIP_RATE[s_chip_rate]);
-		if (s_chip)
-			PutInt(Put(o, "  SYNC "), (int)s_chip_syncs);
-		else
-			Put(o, "  OFF");
-		color = s_chip ? COLOR_DIM : COLOR_INFO;
 		break;
 	}
 	default:
@@ -485,10 +607,7 @@ static AppsResult_t tick(bool full)
 		chip_poll();
 		if (ms() - s_regs_ms >= 250u) {
 			s_regs_ms = ms();
-			BK4819_WriteRegister(0x2B, (uint16_t)(s_keep2b | 0x0700u));
-			BK4819_WriteRegister(0x43, 0x4048);
-			BK4819_WriteRegister(0x47, 0x6140);
-			BK4819_WriteRegister(0x48, 0xB00F);
+			regs();
 		}
 		if (s_pager->seq != s_seen) {
 			const PagerPage *pg = &s_pager->page[0];
@@ -548,25 +667,16 @@ static AppsResult_t key(KEY_Code_t k)
 		uint8_t m = k == KEY_1 ? 0u : k == KEY_2 ? 1u : 2u;
 		if (m != s_mode) {
 			s_mode = m;
-			if (m != 2u)
-				s_no_path = false;
-			if (s_run && m == 2u && !s_wire) {           // FLEX has no path without the wire
-				stop();
-				if (s_pager) {
-					s_pager->init();
-					s_seen = 0;
-				}
-				s_no_path = true;
-			} else if (s_run && m == 2u) {
-				chip_off();                          // FLEX is the wire's
-			} else if (s_run && m != 2u && !s_chip) {
-				chip_arm();
-			}
+			s_no_path = false;
+			if (s_run)
+				start(s_freq);
 		}
 	} else if (k == KEY_7) {
-		s_chip_rate = (uint8_t)((s_chip_rate + 1u) % 3u);
-		if (s_chip)
+		s_chip_rate = (uint8_t)((s_chip_rate + 1u) % 4u);
+		if (s_chip) {
+			s_pager->chip_over();
 			chip_arm();
+		}
 	} else if (k == KEY_HASH) {
 		if (s_pager) {
 			s_pager->clear();
@@ -578,20 +688,90 @@ static AppsResult_t key(KEY_Code_t k)
 	return APPS_STAY;
 }
 
+static bool command(const char *s)
+{
+	char b[160], *o;
+	int32_t v = 0;
+	bool neg = false, has = false;
+	char c = *s++;
+
+	while (*s == ' ')
+		s++;
+	if (*s == '-')
+		neg = true, s++;
+	for (; *s >= '0' && *s <= '9'; s++)
+		v = v * 10 + (*s - '0'), has = true;
+	if (neg)
+		v = -v;
+	switch (c) {
+	case 'f':
+		if (v < 1800000 || v > 130000000 || !s_pager)
+			return false;
+		start((uint32_t)v);
+		break;
+	case 'x':
+		stop();
+		break;
+	case 'r': case 'v': case 'k': case 'o':
+		if (!has || (c == 'r' && (v < 0 || v > 3)) || (c == 'v' && (v < 0 || v > 7)) || v < -2000 || v > 2000)
+			return false;
+		if (c == 'r')
+			s_chip_rate = (uint8_t)v;
+		else if (c == 'v')
+			s_chip_var = (uint8_t)v;
+		else if (c == 'k')
+			s_filters = v != 0;
+		else
+			s_offset = v;
+		if (s_run)
+			start(s_freq);
+		break;
+	case 'd':
+		s_dump = !s_dump;
+		break;
+	case 's':
+		break;
+	default:
+		return false;
+	}
+	o = PutInt(Put(b, "@p run "), s_run);
+	o = PutInt(Put(o, " rate "), s_chip_rate);
+	o = PutInt(Put(o, " pre "), (int)s_chip_syncs);
+	o = PutInt(Put(o, " late "), (int)s_chip_late);
+	if (s_pager) {
+		const PagerChip &p = s_pager->chip;
+		o = PutInt(Put(o, " syn "), (int)p.locks);
+		o = PutInt(Put(o, " good "), (int)p.good);
+		o = PutInt(Put(o, " bad "), (int)p.wrong);
+		o = PutInt(Put(o, " slips "), (int)p.slips);
+		o = PutInt(Put(o, " e01 "), (int)p.e01);
+		o = PutInt(Put(o, " e10 "), (int)p.e10);
+		PutInt(Put(o, " pages "), (int)s_pager->pages());
+	}
+	MON_Line(b);
+	return true;
+}
+
 static void enter(void)
 {
 	s_pager = 0;
 	s_on = s_run = s_vmode = s_wire = s_chip = s_no_path = false;
-	s_mode = s_sel = 0;
+	s_mode = 1;                                          // POCSAG by the chip: 1 and 3 turn the wire's decoder on
+	s_sel = 0;
 	s_seen = 0;
 	s_row = 0;
 	s_next = 0;
 	s_vm_ms = 0;
 	s_regs_ms = 0;
 	s_last_ms = ms();
-	s_chip_n = s_chip_got = 0;
-	s_chip_inv = 0;
-	s_chip_syncs = 0;
+	s_chip_syncs = s_chip_late = 0;
+	s_chip_ri = 0;
+	s_chip_rate = s_rate_kept = 1;
+	s_chip_var = 3;
+	s_filters = 1;
+	s_offset = 0;
+	s_dump = false;
+	kept_load();
 	if (gAppMode) {                                      // as the main screen's mode
 		vm_start();
 		return;
@@ -601,6 +781,7 @@ static void enter(void)
 	s_pager = (Pager *)malloc(sizeof(Pager));
 	if (s_pager)
 		s_pager->init();
+	gMonApp = command;
 }
 
 static void leave(void)
@@ -610,11 +791,13 @@ static void leave(void)
 			vm_end();
 		return;
 	}
+	gMonApp = 0;
 	stop();
+	kept_save();
 	free(s_pager);
 	s_pager = 0;
 	APP_HoldSaves(false);
 }
 
 USER_APP_RX("PAGER", enter, key, tick, leave,
-            "POCSAG AND FLEX\nMENU  LISTEN/STOP\nUP/DN  TUNE/PAGE\n4 6  PAGE\n1  BOTH\n2  POCSAG\n3  FLEX\n7  CHIP RATE\n#  CLEAR\nEXIT  STOP/LEAVE\nFLEX NEEDS THE WIRE");
+            "POCSAG AND FLEX\nMENU  LISTEN/STOP\nUP/DN  TUNE/PAGE\n4 6  PAGE\n1  BOTH BY WIRE\n2  POCSAG\n3  FLEX\n7  RATE\n#  CLEAR\nEXIT  STOP/LEAVE\nFLEX NEEDS THE WIRE");
