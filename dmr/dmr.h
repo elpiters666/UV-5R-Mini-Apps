@@ -59,6 +59,7 @@ typedef struct {
 	DmrCap_t cap;
 	uint32_t msgs, msg_bad, blocks;   // text messages read; data whose checksum failed; data blocks
 	DmrSlot_t t[2];
+	uint8_t  errs;                    // how noisy the last voice was: percent of its protected bits wrong, plus 1; 0 none yet
 } Dmr_t;
 extern Dmr_t gDmr;
 

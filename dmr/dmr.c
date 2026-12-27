@@ -10,6 +10,7 @@
 // memory channels (so put the site's frequencies there), and remembers while it is open; a Tier III grant may also say it.
 // From the PC (radiomon `!app ...`; the radio does nothing else meanwhile):
 //   f F       listen on F (10 Hz units)                 x   stop            l SEC  decode that long (up to 40)     s  the totals
+// The screen says how the last voice came in: GOOD, FAIR or WEAK, and how many percent of its protected bits were wrong.
 //   m         the text messages                         o   the voice on the speaker on / off (on at the start)
 //   p         voice frames to the PC as they come (@a slot, 72 bits in hex), on / off; never those of an encrypted call
 #define APP_VERSION "1.6"
@@ -966,7 +967,10 @@ static void trunk_line(char *b)
 			PutInt(Put(p, " CALLS "), (int)s_followed);
 	} else if (s_follow)
 		Put(b, "NO TRUNKING HEARD");
-	else if (s_run)
+	else if (s_run && gDmr.errs) {                       // how well the last voice came in, to find a better place by
+		unsigned e = gDmr.errs - 1u;
+		Put(PutInt(Put(b, e < 6u ? "VOICE GOOD " : e < 9u ? "VOICE FAIR " : "VOICE WEAK "), (int)e), "% BAD");
+	} else if (s_run)
 		PutInt(Put(PutInt(Put(b, "SYNC "), (int)gDmr.syncs), " VOICE "), (int)gDmr.voice);
 }
 

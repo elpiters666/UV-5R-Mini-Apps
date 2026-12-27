@@ -37,6 +37,11 @@ Dmr_t gDmr;
 #define QEQ 0
 #define MU_DATA 0.15f                // and on its own decisions
 
+#define K_OFFS 0.5f                  // how fast the timing follows a sync,
+#define K_OFFD 0.1f                  // and a burst without one
+#define S_ALIVE 0.3f                 // this much of a sync where one is due: the call goes on (noise is seldom that like it)
+#define S_NEAR 0.65f                 // how alike a sync must be: where one is due,
+#define S_FAR 0.82f                  // and elsewhere
 static const float TAP[13] = { 0.019773f, 0.019476f, 0.009174f, -0.009069f, -0.028797f, -0.040830f, -0.036345f, -0.010347f,
                                0.035814f, 0.093942f, 0.150908f, 0.192462f, 0.207676f };
 
@@ -59,6 +64,7 @@ typedef struct {
 	bool     voice_sync;                 // the pending sync is a voice sync's shape (sign as found)
 	bool     pi;                         // a privacy header came
 	bool     good;                       // the call is a real one: its link control or an EMB was right. Only then is it played
+	bool     alive;                      // the last voice sync was there, or something like it where it was due: the call goes on
 	uint8_t  proof;                      // how much speaks for that so far: EMBs one after the other with one color code
 	uint8_t  held;                       // frames in hold: the first bursts', until that is known
 	uint8_t  hold[9][AVOICE_BITS];
@@ -546,7 +552,7 @@ static float equalize(float a, float m, const int8_t *want, int sign, float step
 	return err / 144.0f;
 }
 
-#define EQ_WINS 0.8f                 // the equalized reading is taken only when it is this much closer to the levels
+#define EQ_WINS 0.5f                 // the equalized reading is taken only when it is this much closer to the levels
 
 #define SOFT ((int8_t *)s->m196)     // the burst's 132 symbols, 16 a level; a voice burst does not need that room for anything else
 
@@ -666,9 +672,12 @@ static void voice_frames(unsigned t)
 			continue;
 		}
 		gDmr.voice++;
+		gDmr.errs = (uint8_t)(k->last.wrong / 5u + 1u);
 		DMR_Voice(t, b);
 	}
 }
+
+static float likeness(uint32_t e, unsigned p);
 
 // the burst of slot t whose sync (or EMB) ends at sample end; sync: one was found there
 static void burst(unsigned t, uint32_t end, bool sync)
@@ -690,7 +699,7 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		if (sync) {
 			float d = 4.0f * (float)(int32_t)(end - k->due) + (float)k->q - k->off;
 			if (d > -8.0f && d < 8.0f) {
-				k->off += 0.5f * d;
+				k->off += K_OFFS * d;
 				end = k->due;
 			} else
 				k->off = k->q;
@@ -703,7 +712,7 @@ static void burst(unsigned t, uint32_t end, bool sync)
 			c -= 4 * w;
 		}
 		q = slice(end, a, m, c, c - 1, c + 1, sync ? s->pat[k->pat] : 0, k->a < 0 ? -1 : 1);
-		k->off += 0.1f * ((float)q - k->off);
+		k->off += K_OFFD * ((float)q - k->off);
 		next = end + PERIOD;
 	} else {
 		q = slice(end, a, m, k->q, -4, 4, sync ? s->pat[k->pat] : 0, k->a < 0 ? -1 : 1);
@@ -776,6 +785,7 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		}
 		k->n = 1;
 		k->bad = 0;
+		k->alive = true;
 		k->frags = 0;
 		voice_frames(t);
 		return;
@@ -786,7 +796,10 @@ static void burst(unsigned t, uint32_t end, bool sync)
 	if (k->bs)
 		cach(k, o);
 	if (k->n == 0) {                                   // A was due: its sync lost in noise; once is stepped over
-		if (++k->missed >= 2u && k->last.wrong > NOISY) {
+		k->alive = likeness(end, k->pat) > S_ALIVE;       // noise is seldom that like it
+		if (k->alive)
+			k->seen = end;
+		if (++k->missed >= 2u && k->last.wrong > NOISY && !k->alive) {
 			call_over(k, o);
 			return;
 		}
@@ -824,8 +837,9 @@ static void burst(unsigned t, uint32_t end, bool sync)
 		k->proof = 0;
 		k->eccn = 0;
 		// Three unread in a row, and the voice words are noise too: silence is better than what comes of it. While those read,
-		// it goes on: an EMB has 16 bits and a weak call's are often unread three times over (the speech was cut to pieces).
-		bool noise = !k->good || k->last.wrong > NOISY;
+		// or the last voice sync was there, it goes on: an EMB has 16 bits and a weak call's are often unread three times over (the
+		// speech was cut to pieces).
+		bool noise = !k->good || (k->last.wrong > NOISY && !k->alive);
 		if (k->bad >= 2u && noise)
 			k->good = false;
 		if (k->bad < 5u)
@@ -921,7 +935,7 @@ static bool look(uint32_t now)                       // is a sync's last symbol 
 		sum += v[i];
 		sq += v[i] * v[i];
 	}
-	float var = sq - sum * sum * (1.0f / 24.0f), least = near_due(now) ? 0.65f : 0.82f;
+	float var = sq - sum * sum * (1.0f / 24.0f), least = near_due(now) ? S_NEAR : S_FAR;
 	if (var <= 0)
 		return false;
 	for (unsigned p = 0; p < NPAT; p++) {
