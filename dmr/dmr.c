@@ -10,11 +10,11 @@
 // memory channels (so put the site's frequencies there), and remembers while it is open; a Tier III grant may also say it.
 // From the PC (radiomon `!app ...`; the radio does nothing else meanwhile):
 //   f F       listen on F (10 Hz units)                 x   stop            l SEC  decode that long (up to 40)     s  the totals
-// The screen says how long ago the last call in each slot was, and how the last voice came in: GOOD, FAIR or WEAK, and how many percent
-// of its protected bits were wrong.
+// The screen says how long ago the last call in each slot was, and of the last voice (a test line): BAD, how many percent of its protected
+// bits were wrong, CUT, the frames not read, GAP, how often the speaker ran out of sound (its end counts), L, samples come too late.
 //   m         the text messages                         o   the voice on the speaker on / off (on at the start)
 //   p         voice frames to the PC as they come (@a slot, 72 bits in hex), on / off; never those of an encrypted call
-#define APP_VERSION "1.6"
+#define APP_VERSION "1.7"
 #define APP_MODE 1                                       // MODULATION offers it (system 1.0.11)
 #define APP_NEEDS "APP_ModeSay"                          // who talks, on the main screen (system 1.0.12)
 #include "app/userapp.h"
@@ -83,6 +83,9 @@ static uint32_t ms(void)                                 // the app's clock stan
 	return total;
 }
 
+static uint16_t s_cut, s_gap;                            // of this call: voice frames not read; times the speaker ran out of sound, its end too
+static bool     s_ran;
+
 static bool same(uint32_t dst)                           // Capacity Plus names its talkgroups by their low byte
 {
 	return s_sys == DMR_CAPPLUS ? (dst & 255u) == (s_dst & 255u) : dst == s_dst;
@@ -100,6 +103,8 @@ void DMR_Voice(unsigned t, const uint8_t *bits)
 			return;
 	} else if (!s_follow && s_want && o->slot && o->slot != s_want)
 		return;
+	if (ms() - s_cur_ms > 2000u)                         // another call
+		s_cut = s_gap = 0;
 	if (s_cur != t) {                                    // one slot at a time: the other waits until this one is over
 		if (s_cur != NONE && gDmr.t[s_cur].voice && !gDmr.t[s_cur].enc && ms() - s_cur_ms < 300u)
 			return;
@@ -139,6 +144,10 @@ void DMR_Voice(unsigned t, const uint8_t *bits)
 // busy call (the speaker ran dry and frames were dropped: one NRF radio, 2026-12-26). play() says when.
 static void feed(void)
 {
+	bool dry = s_pout == s_pin && !FMRX_PcmQueued();
+
+	s_gap += dry && !s_ran;
+	s_ran = dry;
 	while (s_pout != s_pin) {
 		uint32_t k = s_pin - s_pout, at = s_pout % PCMN, n;
 		if (k > PCMN - at)
@@ -165,7 +174,7 @@ static void play(void)
 			s_sound = FMRX_PcmStart();
 		if (!s_sound)
 			return;
-		s_hold = false;
+		s_hold = s_ran = false;
 	}
 	s_feed = WIRE_On();
 	if (!s_feed)                                         // no interrupt to do it
@@ -180,7 +189,7 @@ static void sound(void)
 		int16_t out[160];
 		uint32_t t = SYSTEM_Raw(), us;
 
-		AVOICE_Frame(s_vq[s_vout++ % VQ], out);
+		s_cut += AVOICE_Frame(s_vq[s_vout++ % VQ], out) != 0;
 		us = (uint32_t)(((uint64_t)(SYSTEM_Raw() - t) * 1000000u) / SYSTEM_TicksPerSec());
 		s_vus_sum += us;
 		if (us > s_vus_max)
@@ -1011,7 +1020,10 @@ static void trunk_line(char *b)
 		Put(b, "NO TRUNKING HEARD");
 	else if (s_run && gDmr.errs) {                       // how well the last voice came in, to find a better place by
 		unsigned e = gDmr.errs - 1u;
-		Put(PutInt(Put(b, e < 6u ? "VOICE GOOD " : e < 9u ? "VOICE FAIR " : "VOICE WEAK "), (int)e), "% BAD");
+		p = PutInt(Put(b, "BAD"), (int)e);
+		p = PutInt(Put(p, " CUT"), s_cut);
+		p = PutInt(Put(p, " GAP"), s_gap);
+		PutInt(Put(p, " L"), (int)gDmr.lost);
 	} else if (s_run)
 		PutInt(Put(PutInt(Put(b, "SYNC "), (int)gDmr.syncs), " VOICE "), (int)gDmr.voice);
 }

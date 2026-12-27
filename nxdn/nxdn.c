@@ -17,7 +17,7 @@
 //   o         the voice on the speaker on / off (on at the start)
 // On the radio: 3 follows the strongest control channel the scan found; 9 switches 48 / 96.
 // On the radio: 1 scans the memory channels round and round, 2 sweeps 450-470 MHz, EXIT stops a scan.
-#define APP_VERSION "1.6"
+#define APP_VERSION "1.7"
 #define APP_MODES "NXDN48,NXDN96"                        // MODULATION offers both (system 1.0.16): gAppModeIdx says which
 #define APP_NEEDS "gAppModeIdx"                          // (and APP_ModeSay, who talks, from 1.0.12)
 #include "app/userapp.h"

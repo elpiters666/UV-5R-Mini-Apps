@@ -1,7 +1,7 @@
 {
   "name": "NXDN",
   "title": "NXDN",
-  "version": "1.6",
+  "version": "1.7",
   "category": "Listen",
   "description": "NXDN48 and NXDN96 from the receive-audio wire: finds control channels (scans the memory channels or sweeps 450-470 MHz), shows the site and its calls, follows each call to its traffic channel and plays the voice on the speaker, with who talks to which group on the screen. Encrypted calls stay silent. Receive only. Or set MODULATION to NXDN48 or NXDN96 and the main screen plays NXDN voice on its frequency.",
   "sources": [
@@ -19,7 +19,7 @@
     "ambe3600x2450_const.h"
   ],
   "needs": "gAppModeIdx",
-  "news": "Weak signals read better; clearer voice at an even loudness; Voice plays as a MODULATION mode, and without gaps; encrypted calls are silent; following a call no longer stops every second; still clear in a long call",
+  "news": "A busy moment of the radio cuts the voice less; Weak signals read better; clearer voice at an even loudness; Voice plays as a MODULATION mode, and without gaps; encrypted calls are silent; following a call no longer stops every second; still clear in a long call",
   "mod": "a wire from the receiver chip's audio output to the processor's pin 34 (see the wire's page in the firmware's docs, RX-WIRE.md)",
   "picture": "nxdn.png"
 }
