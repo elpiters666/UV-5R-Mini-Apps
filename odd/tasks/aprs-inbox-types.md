@@ -17,7 +17,7 @@ Branch: feat/aprs-inbox-types. Delivery strategy: ask-on-risk. Test runner: firm
 
 - T1 [S1,S2,S4] parser additions and host tests: inline, done (aprs_pkt.c APRS_DescribeEx, aprs_inbox.h, aprs/tests/run.py passes)
 - T2 [S6] bounded inbox in scratch + single flash record, replacement/dedupe/delete: inline, done (APRS_BOX_N 16 State_t, STATE_KEY, * delete, replace same origin+ID, no time expiry)
-- T3 [S5] settings rows, defaults, group padding, save/restore: inline, done (BLN/ANN default ON, GRP BLN1/GRP BLN2 5 chars padded, configured implies ON)
+- T3 [S5] settings rows, defaults, group padding, save/restore: inline, done (BLN/ANN default ON, LISTEN GROUP 1:/LISTEN GROUP 2: 5 chars padded, configured implies ON)
 - T4 [S2,S3,S4] notification routing and emergency override in foreground/background: inline, done (notify_entry, ACK only individual own-call; emergency forced; verified bench)
 - T5 [S7] docs, manifest/help, build, bench verification: inline, done (1.29 verified; 1.30 correction in T6)
 
@@ -33,4 +33,7 @@ Branch: feat/aprs-inbox-types. Delivery strategy: ask-on-risk. Test runner: firm
 - L8 (user, 2026-12-28): "claro quiero que los grupos manejen el formato estandar y que las configuraciones de los dos grupos en las opciones, sean las que deja en el inbox cuando el BLN(numero)(hasta 5 caracteres): coinciden esos caracteres de grupo con uno de los dos configurados, sino no se deja en el inbox. A menos que sean los generales (tanto boletines como anuncios). Lo que implementaste fuera de estandar para los grupos desestimalo sacalo."
 - T6 [S2,S5,S6] add: inline, done (removed bare group-message GRP1/GRP2 path and helper; only standard BLNnNAME group bulletins matched to configured names enter the inbox; old GRP1/GRP2 inbox entries discarded on state load; manifest 1.30, docs/tests updated).
 - L9 (bench, 2026-12-28): APRS 1.30 built 27,432 bytes ver 0x11E (crc E3E4E3DF) and installed. Standard group bulletin `:BLN7BRIG1:FICTIONAL STANDARD GBLN 130` entered the inbox as `P2DEMO-4 GBLN7`; old GRP1/GRP2 entries were discarded on load; a bare `:BRIG1    :FICTIONAL BARE GROUP NOT INBOX` message did not enter the inbox. Host tests pass. No alert/emergency frames sent.
+- L10 (user, 2026-12-28): "los nombres de las opciones de los grupos en el setting hay que cambiarlos para que sea mas claro; "Listening group 1:" y "Listening group 2:" para que sea mas facil de interpretar."
+- T7 [S5] inline, done: settings labels renamed `LISTEN GROUP 1:` / `LISTEN GROUP 2:` (fit as `LISTEN GROUP 1: BRIG1` in 21 columns; UI uppercase), manifest 1.31, docs updated.
+- L11: APRS 1.31 built 27,448 bytes ver 0x11F (crc F3570243) and installed; settings labels are LISTEN GROUP 1:/LISTEN GROUP 2: (15 chars plus space + 5-char value = 21 columns); radio returned to MAIN background APRS 144.390. No alert/emergency frames sent.
 

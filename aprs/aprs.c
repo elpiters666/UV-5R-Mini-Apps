@@ -1273,7 +1273,7 @@ static void draw_set(void)
 {
 	static const char *const LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "ICON", "LAT", "LON", "BEACON", "RX MODE",
 	                                        "BLE", "FORMAT", "SAVEPOS", "ALERT", "BLN NOTIF", "ANN NOTIF",
-	                                        "GRP BLN1", "GRP BLN2" };
+	                                        "LISTEN GROUP 1:", "LISTEN GROUP 2:" };
 	static uint8_t top;
 
 	title();                             /* the frequency in the title follows FREQ/REGION edits */
