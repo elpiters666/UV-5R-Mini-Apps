@@ -351,6 +351,19 @@ static void state_sync_to(State_t *p)
 	p->crc = state_hash(p);
 }
 
+/* configured group name (trailing spaces trimmed) for slot 1/2, for inbox labels */
+static void group_label(char *out, unsigned slot)
+{
+	const char *g = s_grp[(slot ? slot - 1u : 0u) & 1u];
+	unsigned n = APRS_GRP_LEN;
+
+	while (n && g[n - 1u] == ' ')
+		n--;
+	for (unsigned i = 0; i < n; i++)
+		out[i] = g[i];
+	out[n] = 0;
+}
+
 static void state_load(void)
 {
 	State_t *p;
@@ -414,6 +427,7 @@ static void state_load(void)
 	s_in_n = p->n <= APRS_BOX_N ? p->n : (uint8_t)APRS_BOX_N;
 	{
 		unsigned w = 0;
+		bool changed = false;
 
 		for (unsigned i = 0; i < s_in_n; i++) {
 			p->m[i].from[9] = 0;
@@ -424,11 +438,39 @@ static void state_load(void)
 				p->m[i].t = gAppsUptimeMs;
 			if (p->m[i].kind[0] == 'G' && p->m[i].kind[1] == 'R' && p->m[i].kind[2] == 'P')
 				continue;                /* 1.29 non-standard bare group messages: drop on upgrade */
+			if (p->m[i].flags & (MF_GRP1 | MF_GRP2)) {
+				unsigned slot = (p->m[i].flags & MF_GRP1) ? 1u : 2u;
+				char lab[8];
+
+				group_label(lab, slot);
+				if (lab[0]) {
+					bool diff = false;
+					unsigned k = 0;
+
+					for (; k < 6u && lab[k]; k++) {
+						if (p->m[i].kind[k] != lab[k])
+							diff = true;
+						p->m[i].kind[k] = lab[k];
+					}
+					for (; k < 7u; k++) {
+						if (p->m[i].kind[k])
+							diff = true;
+						p->m[i].kind[k] = 0;
+					}
+					if (diff)
+						changed = true;
+				}
+			} else if (p->m[i].kind[0] == 'G' && p->m[i].kind[1] == 'B' &&
+			           p->m[i].kind[2] == 'L' && p->m[i].kind[3] == 'N') {
+				for (unsigned k = 0; k < 7u; k++)
+					p->m[i].kind[k] = 0;
+				changed = true;
+			}
 			if (w != i)
 				p->m[w] = p->m[i];
 			w++;
 		}
-		if (w != s_in_n) {
+		if (w != s_in_n || changed) {
 			s_in_n = (uint8_t)w;
 			p->n = s_in_n;
 			p->magic = STATE_MAGIC;
@@ -1051,13 +1093,13 @@ static bool msg_is_msg(const Msg_t *m)
 	       m->kind[3] == ' ' && m->kind[4] == 'M';
 }
 
-/* "BLN3" / "ANNQ" / "GBLN4" / "EMERG" for the header and list */
+/* "BLN3" / "ANNQ" / "BRIG1" group name / "EMERG" for the header and list */
 static char *msg_kind_text(const Msg_t *m, char *o)
 {
 	o = put(o, m->kind);
-	if ((m->kind[0] == 'B' && m->kind[1] == 'L') ||
-	    (m->kind[0] == 'A' && m->kind[1] == 'N') ||
-	    (m->kind[0] == 'G' && m->kind[1] == 'B')) {
+	if (!(m->flags & (MF_GRP1 | MF_GRP2)) &&
+	    ((m->kind[0] == 'B' && m->kind[1] == 'L') ||
+	     (m->kind[0] == 'A' && m->kind[1] == 'N'))) {
 		if (m->seq[0])
 			*o++ = m->seq[0];
 		*o = 0;
@@ -1771,12 +1813,14 @@ static void notify_entry(const Msg_t *m, bool enabled)
 			char k[12];
 
 			msg_kind_text(m, k);
-			if (k[0] == 'B' && k[1] == 'L')
+			if (m->flags & (MF_GRP1 | MF_GRP2))
+				say("GROUP BULLETIN");
+			else if (k[0] == 'B' && k[1] == 'L')
 				say("BULLETIN RECEIVED");
 			else if (k[0] == 'A' && k[1] == 'N')
 				say("ANNOUNCEMENT");
 			else
-				say("GROUP BULLETIN");
+				say("MESSAGE RECEIVED");
 		}
 	}
 	RADIO_Beep(1500, 120);
@@ -1871,7 +1915,7 @@ static bool handle_inbox_message(const AprsHeard_t *h, const AprsInfo_t *inf)
 		slot = group_slot_field5(inf->to + 4);
 		if (!slot)
 			return false;            /* group not configured: not adopted or notified */
-		put(kind, "GBLN");
+		group_label(kind, slot);
 		seq[0] = (char)inf->id;
 		mflags |= slot == 1u ? MF_GRP1 : MF_GRP2;
 		enabled = true;                  /* configured group implies notifications ON */
