@@ -1,7 +1,7 @@
 # APRS app
 
 This page documents the APRS app for Open-UV5R-Mini (module `APRS`, id `6`),
-the current version **1.39** and the historical changes that lead to it. It
+the current version **1.40** and the historical changes that lead to it. It
 covers receive/background operation, individual messages and ACKs, the bounded
 inbox (general bulletins, announcements, configured group bulletins and
 alerts/emergencies), settings, BLE GPS, APRS format conformance, the HackRF
@@ -9,7 +9,7 @@ bench and tests.
 
 ## Contents
 
-- [Current status (APRS 1.39)](#current-status-aprs-139)
+- [Current status (APRS 1.40)](#current-status-aprs-140)
 - [Version history](#version-history)
 - [Settings and keys](#settings-and-keys)
 - [Receive path](#receive-path)
@@ -29,9 +29,9 @@ bench and tests.
 - [Firmware PRs and verification](#firmware-prs-and-verification)
 - [Privacy and placeholders](#privacy-and-placeholders)
 
-## Current status (APRS 1.39)
+## Current status (APRS 1.40)
 
-Latest app build: **29,472 bytes**, module version `0x127` (1.39), installed
+Latest app build: **29,640 bytes**, module version `0x128` (1.40), installed
 on a UV-5R Mini with firmware **v1.0.28**. Host parser tests pass. The fast
 text renderer draws a whole line in one LCD window (one
 `ST7735S_SetWindow`/`ST7735S_End` per line); the 5x7 glyph table (320 bytes) is
@@ -39,9 +39,10 @@ copied from the app image to scratch RAM at start, so drawing reads glyphs from
 RAM instead of program flash. Settings row scrolling no longer redraws the title
 (only after FREQ/REGION changes); a targeted row redraw completes all requested
 rows in one tick (up to 9) and a full content redraw advances up to 3 rows per
-tick. The existing RX drawing gate is untouched: no drawing while a carrier is
-present or flags were decoded in the last 1.5 s, protecting the 32-word FSK raw
-FIFO.
+tick. Reception decoding is unchanged: the BLE/GPS link and the drawing gate are
+held off only for a real carrier, TX, or a confirmed preamble/frame (several
+flag pairs within 150 ms); isolated noise flag pairs no longer cycle the BLE
+controller (slow start/stop, toggling logo) or freeze the screen.
 
 What works in the current version:
 
@@ -76,8 +77,10 @@ What works in the current version:
   row shows `-----` and disables that group.
 - BLE GPS updates (`$GPS,lat,lon` or NMEA) with quiet gating, position guard on
   beacons, WIDE FM/FM setup at start, and the alert/emergency beacon keys with
-  confirmation.
-- **Key responsiveness (1.34–1.38)**: the screen redraw is split into small
+  confirmation. 1.40 only counts a confirmed preamble/frame (several flag pairs
+  in 150 ms), carrier or TX as busy, so the BLE controller stays stable on an
+  idle/noisy channel instead of restarting on every noise flag pair.
+- **Key responsiveness (1.34–1.40)**: the screen redraw is split into small
   pieces (one row or line per APRS tick; a full clear is 2 bands, then the
   title, then rows); list/message/settings selection and text edits redraw only
   the changed rows (targeted step mask), with a full content redraw fallback
@@ -85,8 +88,9 @@ What works in the current version:
   LCD window per line; 1.37 copies the 5x7 glyph table to scratch RAM at start.
   1.38 removes the title redraw from settings scrolling; 1.39 completes all
   targeted rows in one tick (up to 9) and advances a full content redraw up to 3
-  rows per tick, while keeping the reception drawing gate exactly as it was (no
-  drawing during carrier/recent flags; FSK raw FIFO 32 words). The foreground
+  rows per tick; 1.40 filters the activity check so isolated noise flag pairs no
+  longer toggle the BLE link or hold the redraw, while real carrier/TX/confirmed
+  preamble/frame still protect the 32-word FSK raw FIFO. The foreground
   state/flash save waits for 1 s without keys and no active drawing; the
   background scratch record keeps its checksum.
 
@@ -98,7 +102,8 @@ documented as working in this README.
 
 | Version | State | Main changes | Evidence |
 |---|---|---|---|
-| **1.39** | **Current** | Targeted row redraw completes all requested rows in one tick (up to 9); full content redraw advances up to 3 rows per tick; settings scroll title fix from 1.38; RX gate unchanged | Host tests + radio screen |
+| **1.40** | **Current** | Activity guard counts only a confirmed preamble/frame (multiple flag pairs in 150 ms), carrier or TX; isolated noise flag pairs no longer cycle BLE start/stop or block redraw; reception decoding unchanged | Host tests + radio idle/frame bench |
+| 1.39 | Superseded | Targeted row redraw completes all requested rows in one tick (up to 9); full content redraw advances up to 3 rows per tick; settings scroll title fix from 1.38; RX gate unchanged | Host tests + radio screen |
 | 1.38 | Superseded | Settings scroll no longer redraws the title (only after FREQ/REGION edits) and targeted row redraw draws 3 rows per tick; RX drawing gate unchanged/restored | Host tests + radio screen |
 | 1.37 | Superseded | Glyph table copied to scratch RAM at start (drawing reads RAM, no flash access for text); its row-redraw-during-RX experiment was reverted in 1.38 | Host tests + radio screen |
 | 1.36 | Superseded | Fast full-line text renderer (one LCD window per line, const 5x7 font in flash, no extra RAM); 1 s idle before foreground flash save | Host tests + radio screen/bench |
@@ -462,6 +467,7 @@ bench after the stop instruction):
 
 | Version | Test | Result |
 |---|---|---|
+| 1.40 | BLE stable / noise flag filter | Build 29,640 bytes ver 0x128 (crc 7CB1DACA) installed; host tests pass; 60 s idle with BLE ON produced no busy triggers/icon toggles; a real HackRF frame (preamble 120) decoded while the BLE link was on; rapid 15-key settings scroll rendered the correct rows with a steady BT icon |
 | 1.39 | Menu movement batching | Build 29,472 bytes ver 0x127 (crc 6C669793) installed; host tests pass; targeted rows completed in one tick (up to 9), full content 3 rows/tick; RX gate unchanged |
 | 1.38 | Settings scroll / no-RX latency | Build 29,488 bytes ver 0x126 (crc FE3B2847) installed; host tests pass; settings scroll title redraw removed, partial redraw up to 3 rows/tick; RX gate left unchanged |
 | 1.37 | RAM glyphs + RX rows | Build 29,372 bytes ver 0x125 (crc 21EEF4A2) installed; host tests pass; LCD capture verified; fast line renderer reads glyphs from scratch RAM and targeted rows can redraw while receiving |

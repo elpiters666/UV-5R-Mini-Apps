@@ -249,6 +249,10 @@ static uint32_t s_key_ms;               /* gAppsUptimeMs of the last key handled
 #define BLE_GUARD_MS 3000u              /* quiet time after the carrier before the BLE GPS link is used again */
 static bool     s_ble_seen;             /* the radio has been busy since start */
 static uint32_t s_ble_ms;               /* SYSTEM_Ms of the last radio activity (carrier, frame or TX) */
+static uint32_t s_flag_prev;            /* the last s_flagms value seen by the guarded activity check */
+static uint32_t s_flag_seen_ms;         /* SYSTEM_Ms of the previous flag-pair report */
+static uint32_t s_flag_burst_ms;        /* SYSTEM_Ms of the last confirmed flag burst (real preamble/frame) */
+static uint8_t  s_flag_hits;            /* consecutive flag-pair reports inside the preamble window */
 
 /* BLE GPS position updates: the phone writes a line to the BLE serial link (BT_Init handler below); the fix is kept
  * in RAM only, the LAT/LON setting stays the static default in flash. */
@@ -809,14 +813,36 @@ static void gps_link_off(void)
 	gps_clear();
 }
 
-/* The radio is busy: transmitting, a carrier is open, or flags were just decoded. The BLE controller draws bursts
- * that disturb the receiver and the transmitted audio, so the link is off for as long as this is true and for
- * BLE_GUARD_MS after the last activity. */
+/* Flags repeated every ~6.7 ms at 1200 baud (several in consecutive ticks) are a real preamble or frame; one
+ * isolated flag pair from channel noise is not a reception. Only the confirmed burst holds the BLE link off and
+ * the screen redraw, so channel noise does not toggle the BLE controller (slow start/stop) or freeze the UI. */
+static bool flag_busy(uint32_t now)
+{
+	if (!s_os || !s_flagms)
+		return false;
+	if (s_flagms != s_flag_prev) {
+		s_flag_prev = s_flagms;
+		if (s_flag_seen_ms && (uint32_t)(now - s_flag_seen_ms) <= 150u) {
+			if (s_flag_hits < 4u)
+				s_flag_hits++;
+		} else {
+			s_flag_hits = 1;
+		}
+		s_flag_seen_ms = now;
+		if (s_flag_hits >= 4u)
+			s_flag_burst_ms = now;
+	}
+	return s_flag_burst_ms && (uint32_t)(now - s_flag_burst_ms) < 1500u;
+}
+
+/* The radio is busy: transmitting, a carrier is open, or a real frame/preamble was just decoded. The BLE controller
+ * draws bursts that disturb the receiver and the transmitted audio, so the link is off for as long as this is true
+ * and for BLE_GUARD_MS after the last activity. */
 static bool radio_busy(void)
 {
 	if (RADIO_State() == RADIO_TX || RADIO_Carrier())
 		return true;
-	return s_os && s_flagms && SYSTEM_Ms() - s_flagms < 1500u;
+	return flag_busy(SYSTEM_Ms());
 }
 
 static void ble_busy_mark(void)
@@ -2693,6 +2719,9 @@ static void start(bool fresh)
 	if (fresh || !s_beacon_ms || s_beacon_ms > every_ms())
 		s_beacon_ms = every_ms();        /* as a mode: kept while it stops and starts again */
 	s_last = gAppsUptimeMs;
+	s_flag_prev = 0;
+	s_flag_seen_ms = s_flag_burst_ms = 0;
+	s_flag_hits = 0;
 	rx_start();
 	font_use_ram();                      /* glyphs read from scratch RAM while drawing, not flash */
 }
@@ -3393,7 +3422,7 @@ static AppsResult_t tick(bool full)
 	timers(s_view == V_LIST);
 	/* Keep the existing reception guard untouched: no drawing while receiving, so the 32-word FSK raw
 	 * FIFO cannot overflow during a frame. */
-	if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
+	if (!(s_os && (RADIO_Carrier() || flag_busy(SYSTEM_Ms())))) {
 		/* A full redraw or a view change cancels pending targeted steps. */
 		if (s_step_mask && (s_step_view != s_view || s_redraw || full))
 			s_step_mask = 0;
