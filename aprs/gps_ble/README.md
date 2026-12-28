@@ -15,16 +15,17 @@ Settings (`*` in the APRS app, eight rows at a time; the list screen shows the l
 
 These three options are kept in the app's own flash (`OPT_KEY`), separately from the 10-byte APRS settings.
 
-## BLE quiet gating (APRS 1.25)
+## BLE quiet gating (APRS 1.40)
 
 While the APRS app is open or running as `MODULATION = APRS`, the serial link
 is stopped (`BT_Init(0)`) while the radio transmits, while a carrier is open
-(`RADIO_Carrier()`), and while flags were decoded in the last 1.5 s. It stays
-off for 3 s after the last activity (`BLE_GUARD_MS`); a new carrier restarts
-the wait. After 3 s of continuous quiet the app starts the link again with
-`BT_Init(gps_rx_cb)`. The link is also stopped before and after every APRS
-transmission. Keep the radio's `BLUETOOTH` setting **OFF** so the core monitor
-does not run its own advertising beside the app.
+(`RADIO_Carrier()`), or while a confirmed preamble/frame is active (several
+flag pairs within 150 ms; isolated noise flag pairs are not reception). It
+stays off for 3 s after the last activity (`BLE_GUARD_MS`); a new carrier or
+frame restarts the guard. After 3 s of continuous quiet the app starts the link
+again with `BT_Init(gps_rx_cb)`. The link is also stopped before and after
+every APRS transmission. Keep the radio's `BLUETOOTH` setting **OFF** so the
+core monitor does not run its own advertising beside the app.
 
 ## Frequency templates
 
@@ -44,9 +45,9 @@ back when the app closes.
 Receive uses the BK4819 FSK modem as a 2400 samples/s sampler, the same way TNC BLE does: it syncs on the two
 flags at 2 samples a bit (`FSKRX_SetSync(0xFFFC, 0xFFFC)`), decodes both sample streams itself (NRZI, flags, bit
 stuffing, FCS) and drains the FIFO every tick (up to 8 polls, each reading one full 4-word batch) so it does not
-overflow; while the decoder recently saw flags (`SYSTEM_Ms() - s_flagms < 1500`) or a carrier is on, a full screen
-redraw (~80 ms) is postponed, as RNS TNC does, so the FIFO does not overflow mid-frame. After a valid frame the
-receiver is re-armed immediately. The FSK receive path is experimental on this radio.
+overflow; while a confirmed preamble/frame (several flag pairs within 150 ms), a transmission or a carrier is active,
+redraws are postponed so the FIFO does not overflow mid-frame; isolated noise flag pairs are ignored. After a valid
+frame the receiver is re-armed immediately. The FSK receive path is experimental on this radio.
 
 ## Radio side
 

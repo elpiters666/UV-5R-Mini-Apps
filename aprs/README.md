@@ -11,6 +11,7 @@ bench and tests.
 
 - [Current status (APRS 1.40)](#current-status-aprs-140)
 - [Version history](#version-history)
+- [Fork development and MegaTheLEGEND releases](#fork-development-and-megatthelegend-releases)
 - [Settings and keys](#settings-and-keys)
 - [Receive path](#receive-path)
 - [Background mode](#background-mode)
@@ -126,6 +127,42 @@ documented as working in this README.
 | 1.9 | Superseded | Blue position and age line | Documented |
 | 1.8 | Superseded | BLE on/off, `$GPS`/NMEA format, SAVE POS, ISO 3166-1 APRS frequency templates | Documented |
 
+## Fork development and MegaTheLEGEND releases
+
+The fork's `main` keeps rapid internal build numbers (1.40 is the current
+verified build) for bench work. The MegaTheLEGEND apps repository uses public
+release versions; the internal iterations since its last release are squashed
+into the next release when a PR is opened. The mapping is:
+
+| Fork internal versions | MegaTheLEGEND release | Status |
+|---|---|---|
+| 1.9 and 1.28–1.40 | APRS 1.9 | PR `pr/aprs-1.9` from `upstream/main` (pending) |
+| 1.24–1.27 | APRS 1.8 | Merged upstream via PR #79 |
+| 1.8 | APRS 1.8 | Base release |
+
+Workflow for every upstream release (the `upstream` remote points at
+`MegaTheLEGEND/UV-5R-Mini-Apps`):
+
+1. `git fetch upstream` and create the PR branch from the current upstream main
+   (`git switch -c pr/aprs-<version> upstream/main`, or use a separate worktree).
+2. Copy the verified APRS files from fork `main` (`aprs/aprs.c`,
+   `aprs/aprs_inbox.h`, `aprs/aprs_pkt.c`, plus tests/images if updated) and
+   update `aprs/README.md`, `aprs/manifest.json`, the root README APRS row and
+   the APRS sub-READMEs to the upstream release version. Do not copy fork-only
+   `odd/` files or the fork internal version table into the upstream tree.
+3. In `aprs/README.md` follow the existing upstream convention: state
+   "This page documents APRS <version> (the fork's internal <ranges> iterations
+   are squashed into this version)" and reference only the upstream release
+   version in feature sections and bench rows.
+4. Set `aprs/manifest.json` `version` to the next MegaTheLEGEND version and
+   compact `news` to that release; keep `description` under 600 characters and
+   `sources` with the `USER_APP` file first.
+5. Run the host tests and build with the firmware's Node builder, commit on
+   `pr/aprs-<version>`, push to `origin` (the fork) and open the PR against
+   `MegaTheLEGEND/UV-5R-Mini-Apps:main`. Never push directly to `upstream`.
+6. After merge, update the mapping table/status here; the next fork internal
+   build starts from `main` and the next PR uses the next upstream version.
+
 ## Settings and keys
 
 Settings are opened with `*` from the APRS station list and scroll in an
@@ -166,9 +203,11 @@ The app uses the BK4819 FSK modem as a 2400 samples/s sampler (two samples per
   window), sync word `0xFFFC` (the flags as they look at 2 samples/bit).
 - Both sample streams are decoded in the app (NRZI, flags, bit stuffing, FCS).
   The app allocates only two `Dx_t` streams in scratch RAM (676 bytes).
-- The FSK FIFO is polled as RNS TNC does; redraws are deferred while the
-  carrier is on or while flags were seen in the last 1.5 s, so the FIFO does
-  not overflow during a frame.
+- The FSK FIFO is polled as RNS TNC does; redraws and the BLE/GPS link are
+  paused while the carrier is on, while transmitting, or while a confirmed
+  preamble/frame is being decoded (several flag pairs within 150 ms), so the
+  FIFO does not overflow during a frame. Isolated noise flag pairs are ignored
+  so they do not freeze the screen or cycle the BLE controller.
 - After a valid frame is decoded the receiver is re-armed immediately
   (`rx_rearm`) instead of waiting for the 5 s capture window to expire, so
   messages and acknowledgements can follow one another.
@@ -387,9 +426,11 @@ writes `$GPS,<lat>,<lon>` (signed decimal degrees) or an NMEA
 accepted. The fix stays in RAM (1/100 minute), is used for beacons and
 distances, and with `SAVE POS` ON also updates `LAT`/`LON`; otherwise those
 stay the static default. `gps_poll()` stops the link (`BT_Init(0)`) while the
-radio transmits, while a carrier is present, or while flags were decoded in
-the last 1.5 s; after the last activity it keeps the link off for the 3 s
-`BLE_GUARD_MS` guard and restarts it only after continuous quiet. `tx_frame`
+radio transmits, while a carrier is present, or while a confirmed
+preamble/frame is active (several flag pairs within 150 ms); after the last
+activity it keeps the link off for the 3 s `BLE_GUARD_MS` guard and restarts
+it only after continuous quiet. Isolated noise flag pairs are not reception and
+do not cycle the BLE controller. `tx_frame`
 also stops the link at the start and end of every transmission. The radio's
 own `BLUETOOTH` setting should stay OFF (as in the Android setup) so the core
 monitor does not advertise beside the app; if it is ON the core monitor can
@@ -462,12 +503,12 @@ builder, CRC-16/X.25, bit stuffing, NRZI, FM IQ through `hackrf_transfer`, and
 an FM demodulator + AFSK/HDLC decoder for receive).
 
 Current/latest bench results (all frames use fictitious `P2DEMO`/`N0CALL`
-placeholders; no alert/emergency frames were transmitted in the 1.29–1.33
-bench after the stop instruction):
+placeholders; no alert/emergency frames were transmitted in the bench tests):
 
 | Version | Test | Result |
 |---|---|---|
 | 1.40 | BLE stable / noise flag filter | Build 29,640 bytes ver 0x128 (crc 7CB1DACA) installed; host tests pass; 60 s idle with BLE ON produced no busy triggers/icon toggles; a real HackRF frame (preamble 120) decoded while the BLE link was on; rapid 15-key settings scroll rendered the correct rows with a steady BT icon |
+| 1.40 | Message reception / ACK TX | Individual test messages `PRUEBA RX 61{61` ... `103{103` addressed to `<configured>` entered the inbox; HackRF decoded ACKs `<configured>>APZUV5,WIDE1-1,WIDE2-1::P2DEMO-2 :ack61` (also 62,63,71,72,81,83,84,92,93,101,103 and retries 102,104). A few first attempts were not decoded on the bench with BLE ON and OFF alike; resending the identical frame was received and ACKed. No alert/emergency frames sent. |
 | 1.39 | Menu movement batching | Build 29,472 bytes ver 0x127 (crc 6C669793) installed; host tests pass; targeted rows completed in one tick (up to 9), full content 3 rows/tick; RX gate unchanged |
 | 1.38 | Settings scroll / no-RX latency | Build 29,488 bytes ver 0x126 (crc FE3B2847) installed; host tests pass; settings scroll title redraw removed, partial redraw up to 3 rows/tick; RX gate left unchanged |
 | 1.37 | RAM glyphs + RX rows | Build 29,372 bytes ver 0x125 (crc 21EEF4A2) installed; host tests pass; LCD capture verified; fast line renderer reads glyphs from scratch RAM and targeted rows can redraw while receiving |

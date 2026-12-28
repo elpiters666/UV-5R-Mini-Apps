@@ -5,9 +5,12 @@
  * with the UHF channel of AR, EU, JP, AU and NZ when there is one; or a typed FREQ);
  * the VFO is put back when it closes, and nothing is saved meanwhile (APP_HoldSaves).
  *
- *   Receive   through the BK4819's FSK modem (radio/fskrx.c, experimental, not tried on a radio yet). Heard
- *             stations are listed newest first: call, kind, distance (when both positions are known). The line under
- *             the title shows how far the receiver gets: sync words found, good frames, bad checksums.
+ *   Receive   through the BK4819's FSK modem. Heard stations are listed newest first: call, kind, distance or age;
+ *             the detail shows the APRS symbol name in words and the text; the line under the title shows sync
+ *             words found, good frames and bad checksums. The bounded 16-entry inbox keeps individual messages,
+ *             received alerts/emergencies, general bulletins, announcements and configured group bulletins; only
+ *             individual messages to us are ACKed. Redraws and the BLE link pause for carrier, TX or a confirmed
+ *             preamble/frame (several flag pairs within 150 ms), not for isolated noise flag pairs.
  *   Send      1 sends our position report now (radio/aprs.c, Bell 202 1200/2200 from the BK4819's tone generator,
  *             keyed by the app with RADIO_TxTone(17, false) + REG_71/72 to avoid the NRFB 1.0.26 TxMonitor REG_48
  *             bug), through the normal transmit checks (TX lock: only where the radio may transmit). With BEACON set,
@@ -15,18 +18,17 @@
  *   Settings  * : MENU picks a row, UP/DOWN change it (call sign, position and frequency are typed), MENU keeps it,
  *             EXIT puts it back. FREQ is typed in MHz (none: AUTO, the radio's region); REGION chooses AUTO or an
  *             APRS frequency template labelled with its ISO 3166-1 code (VHF for the main countries; UHF for AR,
- *             EU, JP, AU and NZ), and CUSTOM when FREQ was typed to something else. The frequency is kept in the
- *             app's own flash, as are the BLE, FORMAT and SAVE POS options (OPT_KEY).
- *             The rows: FREQ, REGION, call sign (keypad letters, ui/textentry.h: 2 = A B C 2 ..., F numbers), SSID,
- *             icon, latitude and longitude (typed DDMM.m, * flips N/S or E/W), the beacon time, the receive mode
- *             (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (the GPS serial link on/off), FORMAT ($GPS or NMEA) and
- *             SAVE POS (a BLE fix also writes the LAT/LON settings). The settings screen scrolls its eight rows;
- *             the list screen shows Callsign: xxxx (yellow) and under it the latest BLE position (DDMM.mmN/DDDMM.mmW) and
- *             its age together in blue. Kept with the radio's settings.
+ *             EU, JP, AU and NZ), and CUSTOM when FREQ was typed to something else. The rows: FREQ, REGION, CALL,
+ *             SSID, ICON, LAT, LON, BEACON, RX MODE (1200/2200 Bell 202 or 1200/2400 FFSK), BLE (GPS serial link),
+ *             FORMAT ($GPS or NMEA), SAVEPOS, ALERT, BLN NOTIF, ANN NOTIF, LISTEN GROUP 1: and LISTEN GROUP 2:.
+ *             The list screen shows Callsign: xxxx (yellow) and under it the latest BLE position and its age in blue.
+ *             The inbox, options and group names live in one checksummed STATE_KEY record (scratch in background,
+ *             flushed to flash in the foreground).
  *
- *   Messages  2 : who to, the text, SEND, and the last messages to us. One to us opens by itself (unless something is being
- *             typed or set), MENU answers it. Numbered messages to us are acknowledged; ours carry a number, and the
- *             screen says when the other station has it. Kept while the radio is on.
+ *   Messages  2 : TO, TEXT, SEND, then the inbox newest first. Individual messages to us open by themselves (unless
+ *             something is being typed or set), MENU answers them; numbered messages are ACKed and retried, and the
+ *             screen shows when the other station has ours. Bulletins, announcements, configured group bulletins and
+ *             alerts/emergencies are stored/notified as classified; * deletes the selected entry.
  *
  *   Mode      MODULATION can be APRS (as the data band of bigger radios): the main screen's side then decodes APRS on its
  *             own frequency in the background, its sound off. A station heard shows on the main screen's bottom for 8 s
@@ -40,7 +42,7 @@
  *             "$GPS,<lat>,<lon>\n" (signed decimal degrees) or an NMEA $GPRMC/$GPGGA line with a fix, and disconnects;
  *             FORMAT chooses which of the two is accepted. The fix is kept in RAM (1/100 minute) and used for beacons
  *             and distances; with SAVE POS on it also becomes the LAT/LON setting, otherwise those stay the static
- *             flash default.
+ *             flash default. The link pauses for TX, carrier or a confirmed preamble/frame and for 3 s after it.
  *
  * Keys on the list: UP/DOWN pick, MENU the station's details, 1 beacon, 2 messages, 3 alert beacon, 4 emergency
  * beacon, 0 the other receive mode, * settings, EXIT back. */
