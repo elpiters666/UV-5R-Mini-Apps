@@ -1613,6 +1613,19 @@ static void redraw_steps(uint16_t mask)
 	s_redraw = false;
 }
 
+static bool draw_content_done(uint8_t view, unsigned step)
+{
+	switch (view) {
+	case V_LIST:    return draw_list_done(step);
+	case V_DETAIL:  return draw_detail_step_done(step);
+	case V_MSG:
+	case V_TYPE:    return draw_msg_step_done(step);
+	case V_READ:    return draw_read_step_done(step);
+	case V_CONFIRM: return draw_confirm_step_done(step);
+	default:        return draw_set_step_done(step);
+	}
+}
+
 static bool draw_step(void)
 {
 	if (s_draw_full) {
@@ -1629,37 +1642,16 @@ static bool draw_step(void)
 		}
 	}
 	{
-		unsigned step = (unsigned)s_draw_step - (s_draw_full ? DRAW_CLEAR_BANDS + 1u : 0u);
+		unsigned n = 0;
 		bool done = false;
 
-		switch (s_draw_view) {
-		case V_LIST:
-			draw_list_step(step);
-			done = draw_list_done(step);
-			break;
-		case V_DETAIL:
-			draw_detail_step(step);
-			done = draw_detail_step_done(step);
-			break;
-		case V_MSG:
-		case V_TYPE:
-			draw_msg_step(step);
-			done = draw_msg_step_done(step);
-			break;
-		case V_READ:
-			draw_read_step(step);
-			done = draw_read_step_done(step);
-			break;
-		case V_CONFIRM:
-			draw_confirm_step(step);
-			done = draw_confirm_step_done(step);
-			break;
-		default:
-			draw_set_step(step);
-			done = draw_set_step_done(step);
-			break;
-		}
-		s_draw_step++;
+		do {
+			unsigned step = (unsigned)s_draw_step - (s_draw_full ? DRAW_CLEAR_BANDS + 1u : 0u);
+			draw_content_step(s_draw_view, step);
+			done = draw_content_done(s_draw_view, step);
+			s_draw_step++;
+			n++;
+		} while (!done && n < 3u);
 		return done;
 	}
 }
@@ -3408,7 +3400,7 @@ static AppsResult_t tick(bool full)
 		if (s_step_mask && !s_draw_active) {
 			unsigned done_steps = 0;
 
-			for (unsigned bit = 0; bit < 16u && done_steps < 3u; bit++)
+			for (unsigned bit = 0; bit < 16u && done_steps < 9u; bit++)
 				if (s_step_mask & (1u << bit)) {
 					s_step_mask &= (uint16_t)~(1u << bit);
 					draw_content_step(s_step_view, bit);

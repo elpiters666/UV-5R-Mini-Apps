@@ -1,7 +1,7 @@
 {
   "name": "APRS",
   "title": "APRS",
-  "version": "1.38",
+  "version": "1.39",
   "category": "Digital",
   "description": "Sends your position, lists the stations it hears, and sends and reads messages with APRS-standard formats and retries. The inbox keeps individual messages, alerts/emergencies, general bulletins, announcements and listening-group bulletins (never ACKed); BLN/ANN notifications toggle and two 5-character group names select standard BLNnNAME group bulletins. A paired phone can send position updates over Bluetooth LE ($GPS,lat,lon or NMEA). REGION has APRS frequency presets by country. Or set MODULATION to APRS: the main screen shows each station heard, takes messages and sends your beacon.",
   "system": "1.0.22",
@@ -11,7 +11,7 @@
     "aprs_inbox.h",
     "aprs_pkt.c"
   ],
-  "news": "1.38: settings row scrolling no longer redraws the title on every page move (only after FREQ/REGION changes) and targeted row redraw draws up to 3 rows per tick, removing the pause when passing row 8; the RX drawing gate is restored/unchanged (no drawing while receiving).",
+  "news": "1.39: targeted row redraw completes all requested rows in one tick (up to 9) and full content redraw advances up to 3 rows per tick, removing multi-tick menu movement/freezes; reception gate unchanged.",
   "warning": "Experimental. BLE GPS updates need a phone paired with the radio.",
   "needs": "APP_Background",
   "picture": "aprs.png"
