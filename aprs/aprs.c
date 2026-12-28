@@ -183,6 +183,8 @@ static void rx_start(void)
 }
 static bool       s_redraw;
 static uint8_t    s_drawn = 0xFF;        /* the view drawn last: another one needs the whole screen */
+static uint8_t    s_draw_step, s_draw_view;
+static bool       s_draw_active, s_draw_full;
 static char       s_say[22];
 static uint16_t   s_say_ms, s_stat_ms;
 static uint32_t   s_beacon_ms;           /* until the next timed beacon */
@@ -238,6 +240,8 @@ typedef struct {
 static uint8_t *s_scratch;              /* gScratch while this app holds it (set by the receive decoder) */
 static uint8_t  s_state_dirty;          /* foreground: app storage is older than the state record */
 static uint32_t s_state_try;            /* gAppsUptimeMs of the last foreground save attempt */
+static uint32_t s_key_ms;               /* gAppsUptimeMs of the last key handled by the app */
+#define STATE_IDLE_MS 300u              /* save flash only after this long without a key */
 #define BLE_GUARD_MS 3000u              /* quiet time after the carrier before the BLE GPS link is used again */
 static bool     s_ble_seen;             /* the radio has been busy since start */
 static uint32_t s_ble_ms;               /* SYSTEM_Ms of the last radio activity (carrier, frame or TX) */
@@ -489,8 +493,9 @@ static void state_touch(void)
 
 	if (!p || !s_in)
 		return;
-	state_sync_to(p);
-	s_state_dirty = 1;
+	if (s_vmode)                       /* background hand-over needs a valid checksum in scratch right away */
+		state_sync_to(p);
+	s_state_dirty = 1;                 /* foreground: CRC is done once in state_flush() */
 }
 
 static void state_flush(void)
@@ -944,17 +949,21 @@ static void title(void)
  * The row UP/DOWN are on is filled. */
 #define LIST_Y(r)   ((uint8_t)(30u + 12u * (r)))
 
-static void draw_list(void)
+static void draw_list_step(unsigned step)
 {
 	char b[24], *o;
 
-	if (!s_n)
-		put(b, "LISTENING");
-	else
-		put(APPS_PutInt(b, s_n), s_n == 1u ? " STATION" : " STATIONS");
-	UI_PrintPadded(b, 4, 16, COLOR_RX, COLOR_BG, 20);
-	ST7735S_FillRect(0, 27, LCD_WIDTH, 1, COLOR_FAINT);
-	for (unsigned r = 0; r < HEARD_N; r++) {
+	if (step == 0) {                       /* header count and separator */
+		if (!s_n)
+			put(b, "LISTENING");
+		else
+			put(APPS_PutInt(b, s_n), s_n == 1u ? " STATION" : " STATIONS");
+		UI_PrintPadded(b, 4, 16, COLOR_RX, COLOR_BG, 20);
+		ST7735S_FillRect(0, 27, LCD_WIDTH, 1, COLOR_FAINT);
+		return;
+	}
+	if (step <= HEARD_N) {                 /* one station row per tick */
+		unsigned r = step - 1u;
 		bool on = r < s_n && r == s_sel;
 		uint16_t bg = on ? COLOR_ACCENT : COLOR_BG;
 		const Heard_t *e = &s_heard[r];
@@ -985,79 +994,114 @@ static void draw_list(void)
 		UI_PrintPadded(b, 2, (uint8_t)(LIST_Y(r) + 2u),
 		               on ? COLOR_TEXT : r < s_n && for_me(&e->h) ? COLOR_WARN : COLOR_TEXT, bg, 21);
 		ST7735S_FillRect(0, (uint8_t)(LIST_Y(r) + 9u), LCD_WIDTH, 2, bg);
+		return;
 	}
-	o = put(b, "Callsign: ");
-	if (s_c.call[0])
-		(void)APRS_CallText(o, &s_c);
-	else
-		put(o, "NOT SET");
-	line(106, b, COLOR_WARN);
-	if (s_say_ms)
-		bottom("");                 /* the message said by the app, over the position line for a moment */
-	else if (unread()) {
-		put(APPS_PutInt(put(b, "2: "), (int)unread()), " NEW MESSAGE");
-		bottom(b);
-	} else if (s_gps_ok) {       /* our BLE position and its age, next to each other */
-		char l[12], *le = APRS_LonText(l, s_gps_lon), *ls = l;
+	if (step == HEARD_N + 1u) {            /* Callsign line */
+		o = put(b, "Callsign: ");
+		if (s_c.call[0])
+			(void)APRS_CallText(o, &s_c);
+		else
+			put(o, "NOT SET");
+		line(106, b, COLOR_WARN);
+		return;
+	}
+	if (step == HEARD_N + 2u) {            /* bottom line: say/unread/GPS position */
+		if (s_say_ms)
+			bottom("");
+		else if (unread()) {
+			put(APPS_PutInt(put(b, "2: "), (int)unread()), " NEW MESSAGE");
+			bottom(b);
+		} else if (s_gps_ok) {
+			char l[12], *le = APRS_LonText(l, s_gps_lon), *ls = l;
 
-		o = APRS_LatText(b, s_gps_lat);
-		*o++ = '/';
-		if (*ls == '0')          /* DDDMM.mmW at 100 and up: the leading zero of DDD stays off */
-			ls++;
-		o = put(o, ls);
-		if (le - ls <= 8)
-			*o++ = ' ';
-		age_text(o, gAppsUptimeMs - s_gps_ms);
-		line(118, b, COLOR_INFO);
-	} else
-		line(118, "", COLOR_DIM);
+			o = APRS_LatText(b, s_gps_lat);
+			*o++ = '/';
+			if (*ls == '0')
+				ls++;
+			o = put(o, ls);
+			if (le - ls <= 8)
+				*o++ = ' ';
+			age_text(o, gAppsUptimeMs - s_gps_ms);
+			line(118, b, COLOR_INFO);
+		} else
+			line(118, "", COLOR_DIM);
+	}
 }
 
-static void text_rows(const char *t, unsigned r, uint16_t fg);
+static bool draw_list_done(unsigned step) { return step >= HEARD_N + 2u; }
 
-static void draw_detail(void)
+/* one 21-character line of a wrapped text */
+static void text_line_at(const char *t, unsigned n, char *b)
+{
+	for (unsigned i = 0; i < n * 21u && *t; i++)
+		t++;
+	unsigned k = 0;
+	while (*t && k < 21u)
+		b[k++] = *t++;
+	b[k] = 0;
+}
+
+static void draw_detail_step(unsigned step)
 {
 	const Heard_t *e = &s_heard[s_sel];
 	char b[24], *o;
 	const char *t = e->h.text;
 
-	o = put(b, e->h.from);
-	*o++ = ' ';
-	o = age_text(o, gAppsUptimeMs - e->t);
-	o = put(o, " AGO");
-	if (e->count > 1u) {
-		o = put(o, " X");
-		APPS_PutInt(o, e->count);
-	}
-	line(15, b, COLOR_TEXT);
-	o = put(b, e->h.kind);
-	if (e->h.sym) {
-		char ov;
-		const char *nm = APRS_SymbolName(e->h.sym_table, e->h.sym, &ov);
-		o = put(o, " ICON ");
-		if (nm && *nm) {
-			for (; *nm && (unsigned)(o - b) + (ov ? 2u : 0u) < 21u; nm++)
-				*o++ = *nm;
-			if (ov && (unsigned)(o - b) + 2u <= 21u) {
-				*o++ = ' ';
-				*o++ = ov;
-			}
-			*o = 0;
-		} else {
-			*o++ = e->h.sym_table;
-			*o++ = e->h.sym;
-			*o = 0;
+	if (step == 0) {                       /* from, age, repeat count */
+		o = put(b, e->h.from);
+		*o++ = ' ';
+		o = age_text(o, gAppsUptimeMs - e->t);
+		o = put(o, " AGO");
+		if (e->count > 1u) {
+			o = put(o, " X");
+			APPS_PutInt(o, e->count);
 		}
+		line(15, b, COLOR_TEXT);
+		return;
 	}
-	line(ROW_Y(0), b, COLOR_INFO);
-	if (e->h.has_pos) {
-		o = put(b, "LAT ");
-		APRS_LatText(o, e->h.lat);
-		line(ROW_Y(1), b, COLOR_TEXT);
-		o = put(b, "LON ");
-		APRS_LonText(o, e->h.lon);
-		line(ROW_Y(2), b, COLOR_TEXT);
-		if (have_pos()) {
+	if (step == 1) {                       /* kind and symbol name */
+		o = put(b, e->h.kind);
+		if (e->h.sym) {
+			char ov;
+			const char *nm = APRS_SymbolName(e->h.sym_table, e->h.sym, &ov);
+			o = put(o, " ICON ");
+			if (nm && *nm) {
+				for (; *nm && (unsigned)(o - b) + (ov ? 2u : 0u) < 21u; nm++)
+					*o++ = *nm;
+				if (ov && (unsigned)(o - b) + 2u <= 21u) {
+					*o++ = ' ';
+					*o++ = ov;
+				}
+				*o = 0;
+			} else {
+				*o++ = e->h.sym_table;
+				*o++ = e->h.sym;
+				*o = 0;
+			}
+		}
+		line(ROW_Y(0), b, COLOR_INFO);
+		return;
+	}
+	if (step == 2) {
+		if (e->h.has_pos) {
+			o = put(b, "LAT ");
+			APRS_LatText(o, e->h.lat);
+			line(ROW_Y(1), b, COLOR_TEXT);
+		} else
+			line(ROW_Y(1), "", COLOR_TEXT);
+		return;
+	}
+	if (step == 3) {
+		if (e->h.has_pos) {
+			o = put(b, "LON ");
+			APRS_LonText(o, e->h.lon);
+			line(ROW_Y(2), b, COLOR_TEXT);
+		} else
+			line(ROW_Y(2), "", COLOR_TEXT);
+		return;
+	}
+	if (step == 4) {
+		if (e->h.has_pos && have_pos()) {
 			uint16_t brg;
 			uint32_t d = APRS_Distance(my_lat(), my_lon(), e->h.lat, e->h.lon, miles(), &brg);
 			o = dist_text(b, d);
@@ -1066,26 +1110,18 @@ static void draw_detail(void)
 			line(ROW_Y(3), b, COLOR_TEXT);
 		} else
 			line(ROW_Y(3), "", COLOR_TEXT);
-	} else
-		for (unsigned r = 1; r < 4; r++)
-			line(ROW_Y(r), "", COLOR_TEXT);
-	text_rows(t, 4, COLOR_DIM);
-	bottom("EXIT BACK  2 MESSAGE");
-}
-
-/* text over lines from row r on; the rest of them to row 7 blank */
-static void text_rows(const char *t, unsigned r, uint16_t fg)
-{
-	char b[24];
-
-	for (; r < 8u; r++) {
-		unsigned k = 0;
-		while (*t && k < 21u)
-			b[k++] = *t++;
-		b[k] = 0;
-		line(ROW_Y(r), b, fg);
+		return;
 	}
+	if (step >= 5u && step <= 8u) {
+		text_line_at(t, step - 5u, b);
+		line(ROW_Y(4u + step - 5u), b, COLOR_DIM);
+		return;
+	}
+	if (step == 9u)
+		bottom("EXIT BACK  2 MESSAGE");
 }
+
+static bool draw_detail_step_done(unsigned step) { return step >= 9u; }
 
 static bool msg_is_msg(const Msg_t *m)
 {
@@ -1107,30 +1143,8 @@ static char *msg_kind_text(const Msg_t *m, char *o)
 	return o;
 }
 
-static void draw_msg(void)
+static void msg_top_update(void)
 {
-	static const char *const STATE[5] = { "", "SENT, NO ANSWER YET", "IT WAS RECEIVED", "IT WAS REFUSED", "DELIVERY FAILED" };
-	char b[24], *o;
-
-	line(15, STATE[s_m_acked], s_m_acked == 2u ? COLOR_INFO : s_m_acked == 4u ? COLOR_WARN : COLOR_DIM);
-	o = put(b, "TO   ");
-	if (s_view == V_TYPE && s_mrow == 0)
-		TEXT_Line(&s_te, o, 12);
-	else
-		put(o, s_to[0] ? s_to : "-");
-	line(ROW_Y(0), b, s_mrow == 0 ? (s_view == V_TYPE ? COLOR_WARN : COLOR_ACCENT) : COLOR_TEXT);
-	o = put(b, "TEXT ");
-	if (s_view == V_TYPE && s_mrow == 1)
-		TEXT_Line(&s_te, o, 16);
-	else {
-		unsigned n = 0;
-		while (s_text[n])
-			n++;
-		put(o, n ? s_text + (n > 16u ? n - 16u : 0u) : "-");
-	}
-	line(ROW_Y(1), b, s_mrow == 1 ? (s_view == V_TYPE ? COLOR_WARN : COLOR_ACCENT) : COLOR_TEXT);
-	line(ROW_Y(2), "SEND", s_mrow == 2 ? COLOR_ACCENT : COLOR_TEXT);
-	line(ROW_Y(3), s_in_n ? "RECEIVED" : "NOTHING RECEIVED", COLOR_DIM);
 	if (s_mrow >= 3u && s_mrow - 3u < s_in_n) {
 		unsigned sel = s_mrow - 3u;
 		if (sel < s_msg_top)
@@ -1140,72 +1154,139 @@ static void draw_msg(void)
 	}
 	if (s_mrow < 3u || !s_in_n)
 		s_msg_top = 0;
-	for (unsigned i = 0; i < 4u; i++) {
-		unsigned idx = (unsigned)s_msg_top + i;
+}
 
-		b[0] = 0;
-		if (s_in && idx < s_in_n) {
-			const Msg_t *m = &s_in[idx];
-			const char *t = m->text;
+static void draw_msg_inbox_row(unsigned i)
+{
+	char b[24], *o;
+	unsigned idx = (unsigned)s_msg_top + i;
 
-			o = put(b, m->from);
-			if (!msg_is_msg(m)) {
-				if ((unsigned)(o - b) < 20u) {
-					*o++ = ' ';
-					*o = 0;
-					o = msg_kind_text(m, o);
-				}
-			}
+	b[0] = 0;
+	if (s_in && idx < s_in_n) {
+		const Msg_t *m = &s_in[idx];
+		const char *t = m->text;
+
+		o = put(b, m->from);
+		if (!msg_is_msg(m)) {
 			if ((unsigned)(o - b) < 20u) {
 				*o++ = ' ';
 				*o = 0;
+				o = msg_kind_text(m, o);
 			}
-			while (*t && (unsigned)(o - b) < 21u)
-				*o++ = *t++;
+		}
+		if ((unsigned)(o - b) < 20u) {
+			*o++ = ' ';
 			*o = 0;
 		}
-		line(ROW_Y(4u + i), b,
-		     s_mrow == 3u + idx && idx < s_in_n ? COLOR_ACCENT :
-		     idx < s_in_n && s_in && !s_in[idx].read ? COLOR_WARN : COLOR_TEXT);
+		while (*t && (unsigned)(o - b) < 21u)
+			*o++ = *t++;
+		*o = 0;
 	}
-	if (s_view == V_TYPE) {
-		o = put(b, TEXT_ModeName(&s_te));
-		put(o, " F  * DEL  MENU OK");
-		bottom(b);
-	} else
-		bottom(s_mrow == 2 ? "MENU SEND  EXIT BACK" : s_mrow > 2 ? "MENU READ * DEL EXIT" : "MENU EDIT  EXIT BACK");
+	line(ROW_Y(4u + i), b,
+	     s_mrow == 3u + idx && idx < s_in_n ? COLOR_ACCENT :
+	     idx < s_in_n && s_in && !s_in[idx].read ? COLOR_WARN : COLOR_TEXT);
 }
 
-static void draw_read(void)
+static void draw_msg_step(unsigned step)
+{
+	static const char *const STATE[5] = { "", "SENT, NO ANSWER YET", "IT WAS RECEIVED", "IT WAS REFUSED", "DELIVERY FAILED" };
+	char b[24], *o;
+
+	if (step == 0) {
+		msg_top_update();
+		line(15, STATE[s_m_acked], s_m_acked == 2u ? COLOR_INFO : s_m_acked == 4u ? COLOR_WARN : COLOR_DIM);
+		return;
+	}
+	if (step == 1) {
+		o = put(b, "TO   ");
+		if (s_view == V_TYPE && s_mrow == 0)
+			TEXT_Line(&s_te, o, 12);
+		else
+			put(o, s_to[0] ? s_to : "-");
+		line(ROW_Y(0), b, s_mrow == 0 ? (s_view == V_TYPE ? COLOR_WARN : COLOR_ACCENT) : COLOR_TEXT);
+		return;
+	}
+	if (step == 2) {
+		o = put(b, "TEXT ");
+		if (s_view == V_TYPE && s_mrow == 1)
+			TEXT_Line(&s_te, o, 16);
+		else {
+			unsigned n = 0;
+			while (s_text[n])
+				n++;
+			put(o, n ? s_text + (n > 16u ? n - 16u : 0u) : "-");
+		}
+		line(ROW_Y(1), b, s_mrow == 1 ? (s_view == V_TYPE ? COLOR_WARN : COLOR_ACCENT) : COLOR_TEXT);
+		return;
+	}
+	if (step == 3) {
+		line(ROW_Y(2), "SEND", s_mrow == 2 ? COLOR_ACCENT : COLOR_TEXT);
+		return;
+	}
+	if (step == 4) {
+		line(ROW_Y(3), s_in_n ? "RECEIVED" : "NOTHING RECEIVED", COLOR_DIM);
+		return;
+	}
+	if (step >= 5u && step <= 8u) {
+		draw_msg_inbox_row(step - 5u);
+		return;
+	}
+	if (step == 9u) {
+		if (s_view == V_TYPE) {
+			o = put(b, TEXT_ModeName(&s_te));
+			put(o, " F  * DEL  MENU OK");
+			bottom(b);
+		} else
+			bottom(s_mrow == 2 ? "MENU SEND  EXIT BACK" : s_mrow > 2 ? "MENU READ * DEL EXIT" : "MENU EDIT  EXIT BACK");
+	}
+}
+
+static bool draw_msg_step_done(unsigned step) { return step >= 9u; }
+
+static void draw_read_step(unsigned step)
 {
 	const Msg_t *m = s_in && s_read < s_in_n ? &s_in[s_read] : 0;
 	char b[24], *o;
 
 	if (!m) {
-		bottom("EXIT BACK");
+		if (step == 0)
+			bottom("EXIT BACK");
 		return;
 	}
-	o = put(b, m->from);
-	if (!msg_is_msg(m)) {
-		*o++ = ' ';
-		*o = 0;
-		o = msg_kind_text(m, o);
-	}
-	{
-		char age[10];
-		char *ae = age_text(age, gAppsUptimeMs - m->t);
-		put(ae, " AGO");
-		if ((unsigned)(o - b) + 1u + (unsigned)(ae - age) <= 21u) {
+	if (step == 0) {
+		o = put(b, m->from);
+		if (!msg_is_msg(m)) {
 			*o++ = ' ';
-			o = put(o, age);
-		} else
 			*o = 0;
+			o = msg_kind_text(m, o);
+		}
+		{
+			char age[10];
+			char *ae = age_text(age, gAppsUptimeMs - m->t);
+			put(ae, " AGO");
+			if ((unsigned)(o - b) + 1u + (unsigned)(ae - age) <= 21u) {
+				*o++ = ' ';
+				o = put(o, age);
+			} else
+				*o = 0;
+		}
+		line(15, b, COLOR_INFO);
+		return;
 	}
-	line(15, b, COLOR_INFO);
-	line(ROW_Y(0), "", COLOR_TEXT);
-	text_rows(m->text, 1, COLOR_TEXT);
-	bottom(msg_is_msg(m) ? "MENU REPLY * DEL EXIT" : "EXIT BACK  * DEL");
+	if (step == 1) {
+		line(ROW_Y(0), "", COLOR_TEXT);
+		return;
+	}
+	if (step >= 2u && step <= 8u) {
+		text_line_at(m->text, step - 2u, b);
+		line(ROW_Y(1u + step - 2u), b, COLOR_TEXT);
+		return;
+	}
+	if (step == 9u)
+		bottom(msg_is_msg(m) ? "MENU REPLY * DEL EXIT" : "EXIT BACK  * DEL");
 }
+
+static bool draw_read_step_done(unsigned step) { return step >= 9u; }
 
 static const char *const MODE_NAME[2] = { "1200/2200", "1200/2400" };
 static const char *const EVERY_NAME[4] = { "OFF", "10 MIN", "20 MIN", "30 MIN" };
@@ -1311,30 +1392,33 @@ static void edit_value(char *o, unsigned row)
 }
 
 #define SET_ROWS 8u
-static void draw_set(void)
-{
-	static const char *const LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "ICON", "LAT", "LON", "BEACON", "RX MODE",
-	                                        "BLE", "FORMAT", "SAVEPOS", "ALERT", "BLN NOTIF", "ANN NOTIF",
-	                                        "LISTEN GROUP 1:", "LISTEN GROUP 2:" };
-	static uint8_t top;
+static const char *const SET_LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "ICON", "LAT", "LON", "BEACON", "RX MODE",
+                                             "BLE", "FORMAT", "SAVEPOS", "ALERT", "BLN NOTIF", "ANN NOTIF",
+                                             "LISTEN GROUP 1:", "LISTEN GROUP 2:" };
+static uint8_t s_set_top;
 
-	title();                             /* the frequency in the title follows FREQ/REGION edits */
-	if (s_row < top)
-		top = s_row;
-	else if (s_row >= (unsigned)top + SET_ROWS)
-		top = (uint8_t)(s_row - SET_ROWS + 1u);
-	for (unsigned i = 0; i < SET_ROWS; i++) {
-		unsigned r = (unsigned)top + i;
+static void draw_set_step(unsigned step)
+{
+	if (step == 0 && !s_draw_full)
+		title();                         /* the frequency in the title follows FREQ/REGION edits */
+	if (step == 0) {
+		if (s_row < s_set_top)
+			s_set_top = s_row;
+		else if (s_row >= (unsigned)s_set_top + SET_ROWS)
+			s_set_top = (uint8_t)(s_row - SET_ROWS + 1u);
+	}
+	if (step < SET_ROWS) {
+		unsigned r = (unsigned)s_set_top + step;
 		char b[24], *o;
 		uint16_t bg, fg;
-		uint8_t y = (uint8_t)(15u + 11u * i);
+		uint8_t y = (uint8_t)(15u + 11u * step);
 
 		if (r >= S_N)
-			break;
+			return;
 		unsigned ll = 0;
-		while (LABEL[r][ll])
+		while (SET_LABEL[r][ll])
 			ll++;
-		o = put(b, LABEL[r]);
+		o = put(b, SET_LABEL[r]);
 		bg = r != s_row ? COLOR_BG : s_view == V_EDIT ? COLOR_WARN : COLOR_ACCENT;
 		fg = r == s_row && s_view == V_EDIT ? COLOR_BG : COLOR_TEXT;
 		o = pad(o, b, ll >= 9u ? ll + 1u : 9u);
@@ -1344,55 +1428,93 @@ static void draw_set(void)
 			set_value(o, r);
 		ST7735S_FillRect(0, y, LCD_WIDTH, 11, bg);
 		UI_PrintString(b, 2, (uint8_t)(y + 2u), fg, bg, 1);
+		return;
 	}
-	if (s_view != V_EDIT)
-		bottom("MENU PICK  EXIT DONE");
-	else if (s_row == S_CALL || s_row == S_GBL1 || s_row == S_GBL2)
-		bottom("F 123/ABC * DEL MENU");
-	else if (s_row == S_FREQ || s_row == S_LAT || s_row == S_LON)
-		bottom("TYPE, THEN MENU");
-	else
-		bottom("UP/DN, THEN MENU");
+	if (step == SET_ROWS) {
+		if (s_view != V_EDIT)
+			bottom("MENU PICK  EXIT DONE");
+		else if (s_row == S_CALL || s_row == S_GBL1 || s_row == S_GBL2)
+			bottom("F 123/ABC * DEL MENU");
+		else if (s_row == S_FREQ || s_row == S_LAT || s_row == S_LON)
+			bottom("TYPE, THEN MENU");
+		else
+			bottom("UP/DN, THEN MENU");
+	}
 }
 
-static void draw_confirm(void)
+static bool draw_set_step_done(unsigned step) { return step >= SET_ROWS; }
+
+static void draw_confirm_step(unsigned step)
 {
-	ST7735S_FillRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BG);
-	title();
-	if (s_confirm_alert == ALERT_EMERGENCY) {
-		line(15, "EMERGENCY BEACON", COLOR_WARN);
+	if (step == 0)
+		line(15, s_confirm_alert == ALERT_EMERGENCY ? "EMERGENCY BEACON" : "ALERT BEACON", COLOR_WARN);
+	else if (step == 1)
 		line(30, "SENDS LOCATION WITH", COLOR_TEXT);
-		line(42, "!EMERGENCY! COMMENT", COLOR_TEXT);
-		line(54, "AND EMERGENCY SYMBOL.", COLOR_TEXT);
-		line(70, "ONLY FOR REAL DANGER!", COLOR_WARN);
-	} else {
-		line(15, "ALERT BEACON", COLOR_WARN);
-		line(30, "SENDS LOCATION WITH", COLOR_TEXT);
-		line(42, "!ALERT! COMMENT.", COLOR_TEXT);
-		line(54, "OTHERS MAY SEE IT", COLOR_TEXT);
-		line(70, "AND RESPOND OR ALERT.", COLOR_TEXT);
-	}
-	line(118, "MENU SEND EXIT CANCEL", COLOR_DIM);
+	else if (step == 2)
+		line(42, s_confirm_alert == ALERT_EMERGENCY ? "!EMERGENCY! COMMENT" : "!ALERT! COMMENT.", COLOR_TEXT);
+	else if (step == 3)
+		line(54, s_confirm_alert == ALERT_EMERGENCY ? "AND EMERGENCY SYMBOL." : "OTHERS MAY SEE IT", COLOR_TEXT);
+	else if (step == 4)
+		line(70, s_confirm_alert == ALERT_EMERGENCY ? "ONLY FOR REAL DANGER!" : "AND RESPOND OR ALERT.", s_confirm_alert == ALERT_EMERGENCY ? COLOR_WARN : COLOR_TEXT);
+	else if (step == 5)
+		line(118, "MENU SEND EXIT CANCEL", COLOR_DIM);
 }
 
-static void draw(bool full)
+static bool draw_confirm_step_done(unsigned step) { return step >= 5u; }
+
+/* Cooperative screen drawing: one small piece per APRS tick (8 clear bands when a full clear is needed,
+ * then the title, then one row/line per tick), so the main loop keeps polling the keypad and debouncing keys. */
+#define DRAW_CLEAR_BANDS 8u
+
+static bool draw_step(void)
 {
-	if (full) {                           /* the screen it opens on (the menu) is still there: clear it */
-		ST7735S_FillRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BG);
-		title();
+	if (s_draw_full) {
+		if (s_draw_step < DRAW_CLEAR_BANDS) {
+			uint8_t rows = (uint8_t)(LCD_HEIGHT / DRAW_CLEAR_BANDS);
+			ST7735S_FillRect(0, (uint8_t)(s_draw_step * rows), LCD_WIDTH, rows, COLOR_BG);
+			s_draw_step++;
+			return false;
+		}
+		if (s_draw_step == DRAW_CLEAR_BANDS) {
+			title();
+			s_draw_step++;
+			return false;
+		}
 	}
-	if (s_view == V_LIST)
-		draw_list();
-	else if (s_view == V_DETAIL)
-		draw_detail();
-	else if (s_view == V_MSG || s_view == V_TYPE)
-		draw_msg();
-	else if (s_view == V_READ)
-		draw_read();
-	else if (s_view == V_CONFIRM)
-		draw_confirm();
-	else
-		draw_set();
+	{
+		unsigned step = (unsigned)s_draw_step - (s_draw_full ? DRAW_CLEAR_BANDS + 1u : 0u);
+		bool done = false;
+
+		switch (s_draw_view) {
+		case V_LIST:
+			draw_list_step(step);
+			done = draw_list_done(step);
+			break;
+		case V_DETAIL:
+			draw_detail_step(step);
+			done = draw_detail_step_done(step);
+			break;
+		case V_MSG:
+		case V_TYPE:
+			draw_msg_step(step);
+			done = draw_msg_step_done(step);
+			break;
+		case V_READ:
+			draw_read_step(step);
+			done = draw_read_step_done(step);
+			break;
+		case V_CONFIRM:
+			draw_confirm_step(step);
+			done = draw_confirm_step_done(step);
+			break;
+		default:
+			draw_set_step(step);
+			done = draw_set_step_done(step);
+			break;
+		}
+		s_draw_step++;
+		return done;
+	}
 }
 
 /* ------------------------------------------------------------------ sending */
@@ -2851,6 +2973,9 @@ static void enter(void)
 	s_say_ms = 0;
 	s_redraw = true;
 	s_drawn = 0xFF;
+	s_draw_active = false;
+	s_draw_step = 0;
+	s_set_top = 0;
 	if (unread()) {                      /* a message taken in the background: show it at once */
 		unsigned i = 0;
 		while (i < s_in_n && s_in[i].read)
@@ -2887,6 +3012,7 @@ static void leave(void)
 
 static AppsResult_t key(KEY_Code_t k)
 {
+	s_key_ms = gAppsUptimeMs;
 	if (s_view == V_EDIT) {
 		edit_key(k);
 		return APPS_STAY;
@@ -3037,7 +3163,9 @@ static AppsResult_t tick(bool full)
 	unsigned n;
 
 	gps_poll();
-	if (!s_vmode && s_state_dirty && (!s_state_try || gAppsUptimeMs - s_state_try >= 1000u)) {
+	if (!s_vmode && !s_draw_active && s_state_dirty &&
+	    (!s_state_try || gAppsUptimeMs - s_state_try >= 1000u) &&
+	    gAppsUptimeMs - s_key_ms >= STATE_IDLE_MS) {
 		s_state_try = gAppsUptimeMs ? gAppsUptimeMs : 1u;
 		state_flush();                   /* storage rate-limits itself to one save every 5 s */
 	}
@@ -3069,11 +3197,27 @@ static AppsResult_t tick(bool full)
 			s_redraw = true;
 	}
 	timers(s_view == V_LIST);
-	if ((full || s_redraw || s_drawn != s_view) && !(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
-		/* no full redraw (~80 ms) while a transmission is being decoded: the FSK FIFO would overflow (as RNS TNC) */
-		draw(full || (s_drawn != s_view && s_view <= V_DETAIL) || (s_drawn >= V_SET) != (s_view >= V_SET) || (s_drawn >= V_MSG) != (s_view >= V_MSG));   /* the title */
-		s_drawn = s_view;
-		s_redraw = false;
+	if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
+		/* Draw one small piece per tick; pause while a transmission is decoded so the FSK FIFO does not overflow. */
+		if (s_draw_active || full || s_redraw || s_drawn != s_view) {
+			bool need_full = full || (s_draw_active && s_draw_full) ||
+			                 (s_drawn != s_view && s_view <= V_DETAIL) ||
+			                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
+			                 (s_drawn >= V_MSG) != (s_view >= V_MSG) ||
+			                 s_view == V_CONFIRM;
+
+			if (!s_draw_active || full || s_redraw || s_draw_view != s_view) {
+				s_draw_active = true;
+				s_draw_step = 0;
+				s_draw_view = s_view;
+				s_draw_full = need_full;
+				s_redraw = false;
+			}
+			if (s_draw_active && draw_step()) {
+				s_draw_active = false;
+				s_drawn = s_draw_view;
+			}
+		}
 	}
 	return APPS_STAY;
 }
