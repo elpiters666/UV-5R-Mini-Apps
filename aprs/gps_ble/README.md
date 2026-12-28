@@ -25,14 +25,16 @@ AR 430.930 (ENACOM), EU 432.500 (IARU R1), JP 431.040, AU 439.100, NZ 432.575. C
 
 ## Bandwidth and receive
 
-APRS is 1200/2200 Hz Bell 202 AFSK, so the APRS app forces **WIDE FM**: when it opens, and once a second while it runs
-(foreground or as `MODULATION = APRS`), it clears `narrow`/`wfm`, calls `RADIO_Apply()` and checks the BK4819 filter
+APRS is 1200/2200 Hz Bell 202 AFSK, so when the APRS app starts (foreground, or as `MODULATION = APRS`) it forces
+**WIDE FM**: it clears `narrow`/`wfm`, sets the modulation to FM, calls `RADIO_Apply()` and checks the BK4819 filter
 register (`REG_43 == 0x3028`), re-applying the wide filter if the radio changed it. The previous VFO settings come
 back when the app closes.
 
-Receive uses the BK4819 FSK modem as a 2400 samples/s sampler (the same approach as TNC BLE): the app decodes both
-sample streams itself (NRZI, flags, bit stuffing, FCS) and checks the FIFO every tick, draining it up to 8 reads so a
-full FIFO does not overflow. The FSK receive path is experimental on this radio.
+Receive uses the BK4819 FSK modem as a 2400 samples/s sampler, the same way TNC BLE does: it syncs on the two
+flags at 2 samples a bit (`FSKRX_SetSync(0xFFFC, 0xFFFC)`), decodes both sample streams itself (NRZI, flags, bit
+stuffing, FCS) and drains the FIFO every tick (up to 8 reads) so a full FIFO does not overflow; while the decoder
+recently saw flags (`SYSTEM_Ms() - s_flagms < 1500`) a full screen redraw (~80 ms) is postponed, as RNS TNC does, so
+the FIFO does not overflow mid-frame. The FSK receive path is experimental on this radio.
 
 ## Radio side
 

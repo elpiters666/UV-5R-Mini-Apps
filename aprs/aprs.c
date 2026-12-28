@@ -157,11 +157,13 @@ static uint16_t  *s_dbg;
 static uint16_t   s_dbg_n;
 #endif
 static void dx_reset(void);
+#define SY_FLAGS 0xFFFCu                /* two flags at 2 samples a bit (as TNC BLE receives them) */
 static void rx_start(void)
 {
 	s_os = s_mode ? 0u : 1u;
-	FSKRX_Start(s_mode ? 1u : 0u);
 	dx_reset();
+	FSKRX_Start(s_mode ? 1u : 0u);
+	FSKRX_SetSync(s_os ? SY_FLAGS : 0u, s_os ? SY_FLAGS : 0u);   /* 0: the firmware's own sync word */
 }
 static bool       s_redraw;
 static uint8_t    s_drawn = 0xFF;        /* the view drawn last: another one needs the whole screen */
@@ -1462,7 +1464,7 @@ static void win_tick(void)
 		return;
 	s_wstart = now;
 	s_quiet = now;
-	FSKRX_Start(s_mode ? 1u : 0u);
+	rx_start();
 }
 
 /* feed the app's decoder with the words the chip took since the last tick */
@@ -1540,25 +1542,23 @@ static void timers(bool beacon)
  * tone). Set it before any use and check the chip's filter register; put it back if the radio changed it. */
 static void wide_set(void)
 {
+	bool ch = false;
+
 	if (gVfo.narrow || gVfo.wfm) {
 		gVfo.narrow = false;
 		gVfo.wfm = false;
-		RADIO_Apply();
+		ch = true;
 	}
+	if (gVfo.mod != MOD_FM) {
+		gVfo.mod = MOD_FM;
+		ch = true;
+	}
+	if (ch)
+		RADIO_Apply();
 	if (BK4819_ReadRegister(0x43) != 0x3028) {   /* BK4819_SetFilterBandwidth: the wide FM filter */
 		RADIO_Apply();
 		if (BK4819_ReadRegister(0x43) != 0x3028)
 			BK4819_WriteRegister(0x43, 0x3028);
-	}
-}
-
-static void wide_tick(void)
-{
-	static uint32_t last;
-
-	if (SYSTEM_Ms() - last >= 1000u) {
-		last = SYSTEM_Ms();
-		wide_set();
 	}
 }
 
@@ -1579,6 +1579,8 @@ static void vm_end(void)
 	if (!s_vmode)
 		return;
 	gps_stop();
+	if (s_os)
+		FSKRX_SetSync(0, 0);
 	FSKRX_Stop();
 	RADIO_Apply();
 	s_vmode = false;
@@ -1595,16 +1597,14 @@ static void vm_tick(bool run)
 	}
 	gps_poll();
 	if (s_os) {
-		for (unsigned k = 0; k < 8u; k++) {   /* drain the FIFO: FULL is level-set while it stays above the level */
+		for (unsigned k = 0; k < 8u; k++)   /* drain the FIFO: FULL is level-set while it stays above the level */
 			(void)FSKRX_Poll(&f);
-			rx_patch();
-			raw_stream();
-		}
 		win_tick();
+		rx_patch();
+		raw_stream();
 	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 	timers(true);
-	wide_tick();
 	vm_regs();                           /* one register read a tick */
 }
 
@@ -2036,6 +2036,8 @@ static void leave(void)
 		return;
 	}
 	gps_stop();
+	if (s_os)
+		FSKRX_SetSync(0, 0);             /* give the firmware its own sync word back */
 	FSKRX_Stop();
 #if DEBUGGING
 	gMonApp = 0;
@@ -2110,10 +2112,7 @@ static AppsResult_t key(KEY_Code_t k)
 			s_view = V_LIST;
 			if (gVfo.freq != aprs_freq()) {
 				gVfo.freq = aprs_freq();
-				gVfo.narrow = false;
-				gVfo.wfm = false;
 				RADIO_Apply();
-				wide_set();
 				rx_start();
 			}
 		} else if (k == KEY_ACT_UP)
@@ -2171,14 +2170,12 @@ static AppsResult_t tick(bool full)
 	unsigned n;
 
 	gps_poll();
-	wide_tick();
 	if (s_os) {                         /* Bell 202: the app's own decoder reads the samples */
-		for (unsigned k = 0; k < 8u; k++) {   /* drain the FIFO: FULL is level-set while it stays above the level */
+		for (unsigned k = 0; k < 8u; k++)   /* drain the FIFO: FULL is level-set while it stays above the level */
 			(void)FSKRX_Poll(&f);
-			rx_patch();
-			raw_stream();
-		}
 		win_tick();
+		rx_patch();
+		raw_stream();
 	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 #if DEBUGGING
@@ -2200,7 +2197,8 @@ static AppsResult_t tick(bool full)
 			s_redraw = true;
 	}
 	timers(s_view == V_LIST);
-	if (full || s_redraw || s_drawn != s_view) {
+	if ((full || s_redraw || s_drawn != s_view) && !(s_os && SYSTEM_Ms() - s_flagms < 1500u)) {
+		/* no full redraw (~80 ms) while a transmission is being decoded: the FSK FIFO would overflow (as RNS TNC) */
 		draw(full || (s_drawn != s_view && s_view <= V_DETAIL) || (s_drawn >= V_SET) != (s_view >= V_SET) || (s_drawn >= V_MSG) != (s_view >= V_MSG));   /* the title */
 		s_drawn = s_view;
 		s_redraw = false;
