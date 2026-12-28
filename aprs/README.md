@@ -1,14 +1,16 @@
 # APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.28: the receive path changes, the HackRF bench
+This page documents APRS 1.29: the receive path changes, the HackRF bench
 tests, the background `MODULATION = APRS` mode, APRS format conformance, message
-retries, reply-ACK message numbers, alert/emergency, pending messages, BLE quiet gating, symbol names, the
+retries, reply-ACK message numbers, the bounded inbox (individual messages,
+alerts/emergencies, general bulletins, announcements and configured group
+bulletins/messages), group settings, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
 the Android background GPS configuration.
 
 > Callsigns in this document (`N0CALL-1`, `N0CALL-2`, `N0CALL-3`, `N0CALL-4`,
-> `N0CALL-5`) are generic placeholders; no real station is identified. Test coordinates, device addresses and raw
-> captures are not committed to the repository.
+> `N0CALL-5`) and group names in the bench table are generic placeholders; no real station is identified. Test
+> coordinates, device addresses and raw captures are not committed to the repository.
 
 ## Receive path (APRS 1.12 → 1.24)
 
@@ -54,6 +56,10 @@ Verified in the tests:
 | APRS 1.25 background mode, BLE ON | Message from `N0CALL-5` was kept across the background-to-app hand-over: the APRS app opened directly on `TEST MESSAGE` with its age; BLE quiet gating left the background receiver working. |
 | APRS background + app round trip | HackRF message on 144.390 (60-flag preamble, 8 kHz deviation, gain 15) into background mode: radio showed `MSG FROM N0CALL-2`, auto-ACK `:ack10` was decoded by HackRF, and opening APRS restored the pending message `BG TEST 2`. A radio-composed message `1234{01` (app foreground, 430.930) was captured by HackRF; HackRF returned `:ack01` and the radio changed from `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. |
 | APRS 1.28 reply-ACK (firmware 1.0.28) | HackRF sent `:N0CALL-1 :REPLY ACK{AB}07` on 144.390 into background mode; radio replied `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-2 :ackAB}07` (whole `{AB}07` message number copied into the ACK) and showed `MSG FROM N0CALL-2`. App 1.27 stopped the message number at `}` (so the ACK could not copy the `}AA` suffix); the parser now keeps the full reply-ack `MM}AA` form per APRS 1.2 chapter 14. |
+| APRS 1.29 inbox types | HackRF sent general bulletin `:BLN3     :...` and announcement `:BLNQ     :...` with `N0CALL` placeholders; radio showed `BLN3 FROM N0CALL-2` / `ANNQ FROM N0CALL-3` in background and foreground, stored both in the inbox and opened unread entries; neither was acknowledged. |
+| APRS 1.29 group bulletin and group messages | With two 5-character group names configured in `GRP BLN1`/`GRP BLN2`, HackRF sent `:BLN4GRP1G:...` (group bulletin) and `:GRP1G    :...` / `:GRP2G    :...` (group messages); radio showed `GBLN4 FROM N0CALL-2`, `GRP1 FROM N0CALL-2`, `GRP2 FROM N0CALL-3`, kept them in the inbox and sent no ACK. An unconfigured group addressee was not adopted into the inbox. |
+| APRS 1.29 reply-ACK AA and dedupe | Radio sent `TEST{01`; HackRF sent `:N0CALL-1 :REPLY RX{AB}01`; radio answered `ackAB}01` and changed `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. A second copy with `{AB}02` was answered `ackAB}02` and did not add a second inbox entry (dedupe on `MM`, ignoring `AA`). |
+| APRS 1.29 delete and persistence | `*` in the message list/read view deletes the selected entry; inbox entries, options and the two configured group names survived an app update and reboot (one checksummed app-storage record). |
 
 Bench parameters that worked: 144.390 MHz, 2.4 MS/s HackRF sample rate, TX
 deviation about 8 kHz (5 kHz also worked) and TX gain about 10–15 dB. A
@@ -136,20 +142,82 @@ the radio's BLE address replaced by `AA:BB:CC:DD:EE:FF`; replace it after
 import. No coordinates, device addresses or personal data are included.
 
 
-## Pending messages across background and foreground (1.25)
+## Pending inbox, scratch and app storage (1.25, rewritten 1.29)
 
-A message received while the app runs as `MODULATION = APRS` used to disappear
-when the app was opened: the core clears shared app RAM (`ram_init`) on
+A frame received while the app runs as `MODULATION = APRS` has to survive the
+background-to-app hand-over: the core clears shared app RAM on
 `MODULES_Open()` and the storage API refuses writes from a background tick.
-The inbox (`Msg_t s_in[2]`) is now also kept in a checksummed record at offset
-1024 of the scratch RAM already used by the receive decoder (`PEND_SCRATCH_OFF`,
-after the two `Dx_t` streams). The record is written whenever the inbox changes
-(new message or read state). When the app opens in the foreground it restores
-the inbox from scratch, saves it to the app's own storage (`PEND_KEY`), and
-opens the newest unread message directly; a valid storage record is used when
-scratch was overwritten by another app. Background mode itself does not write
-the external flash (the storage API keeps its rule). If no unread message is
-present the normal list is shown. The app keeps the last two messages.
+APRS 1.29 keeps the whole bounded inbox (16 entries, newest first), the app
+options and the two group names in one checksummed `State_t` at offset 1024 of
+the scratch RAM already used by the receive decoder (`STATE_SCRATCH_OFF`,
+after the two `Dx_t` streams). The record is rewritten whenever the inbox,
+read state, options or group names change. When the app runs in the foreground
+it saves that record as one key (`STATE_KEY`) in the app's own external-flash
+sector record; background mode only updates scratch and the foreground tick
+flushes it (the storage API keeps its no-background-write rule). On opening
+the app, a valid scratch record is newest and is flushed to flash; otherwise
+the flash record is restored and the newest unread entry opens directly. Old
+`OPT_KEY`/`FREQ_KEY`/`REGION_KEY` values are read once for migration when no
+state record exists yet. The old two-message `PEND_KEY` layout is superseded.
+Because `APP_Save` keeps one newest keyed record, the old practice of saving
+four different keys is replaced by the single state record.
+
+## Inbox types, groups and emergency notifications (1.29)
+
+The inbox keeps, newest first, up to 16 entries: individual messages addressed
+to our call sign, alerts and emergencies received from anyone, general
+bulletins, announcements, group bulletins and group messages. It is bounded in
+RAM/scratch and persisted in the single app-storage record above; the oldest
+entry is evicted only when the 16-entry capacity overflows, and `*` deletes the
+selected entry in the message list or read view. APRS 1.2 chapter 14 does not
+define a time expiry: messages are held on the message screen until killed,
+and bulletins/announcements are cleared by the user once read (valid ones
+reappear when retransmitted). A general bulletin or announcement with the same
+origin and ID replaces the existing line (implementation recommendation in
+chapter 14), moving it back to unread; the rest of the text is kept up to the
+67-character field.
+
+Message classification (APRS 1.2 chapter 14) and ACK rules:
+
+- Individual `:` messages to our call sign keep their ACKs, retries and
+  reply-ACK handling. Reply-ACK `{MM}AA` now also marks our outstanding
+  outgoing message `AA` as received, and dedupe compares only `MM` after the
+  `{` (the `AA` suffix is ignored) so a second copy with another `AA` is not
+  stored twice.
+- General bulletin `:BLNn     :text` (single digit `n`, five spaces) is stored
+  as `BLN` with ID `n`. General announcement `:BLNx     :text` (single uppercase
+  letter `x`, five spaces) is stored as `ANN`. The obsolete no-`:` format is
+  treated as Status, not as bulletin/announcement.
+- `BLNnNAME :text` is a group bulletin: `NAME` is up to 5 characters padded
+  with spaces to five. It is adopted only when it equals `GRP BLN1` or
+  `GRP BLN2`; otherwise it is not put in the inbox. Group messages addressed
+  to either configured 5-character group name (space padded to the 9-character
+  APRS addressee field) are adopted as `GRP1`/`GRP2`.
+- Only individual messages to our call sign are acknowledged. Bulletins,
+  announcements, group bulletins, group messages, unmatched groups, `ALL`,
+  `QST`, `CQ` and NWS (`NWS-xxxxx`, not adopted) are never acknowledged.
+- Notification settings: `BLN NOTIF` and `ANN NOTIF` are ON by default.
+  Configuring `GRP BLN1`/`GRP BLN2` implies their group notifications are ON;
+  an all-space group name shows as `-----` and disables that group. Individual
+  messages always notify. When enabled, a notification shows the note on the
+  main screen (`BLN3 FROM ...`, `ANNQ FROM ...`, `GBLN4 FROM ...`,
+  `GRP1 FROM ...`), wakes the screen with the envelope and beeps; disabled
+  types are still stored in the inbox without waking or beeping.
+
+Alert and emergency detection covers the formal APRS 1.2 markers (Mic-E
+Emergency position comment: destination A/B/C bits 0/0/0; Alternate/overlay
+`\!` Emergency symbol) and the proposed WB4APR free-text prefixes `!ALERT!` /
+`!EMERGENCY!` at the start of a comment, status, message, bulletin or
+announcement. Every received alert/emergency is stored in the inbox and
+notified regardless of addressee or notification settings; it is acknowledged
+only if it is also an individual message to our call sign with a message ID.
+The settings rows `BLN NOTIF`, `ANN NOTIF`, `GRP BLN1`, `GRP BLN2` are saved in
+the state record, not in the old `OPT_KEY` byte.
+
+`python3 aprs/tests/run.py /path/to/firmware` builds `aprs/tests/aprs_pkt_host.c`
+against a clean firmware checkout and checks the general bulletin/announcement,
+group bulletin match, group message addressee, reply-ACK number and alert/
+emergency marker classification.
 
 ## Position guard (1.25)
 
@@ -187,8 +255,10 @@ APRS Packets*:
   short `{NN}` format; the app can now ACK incoming `{MM}AA` messages exactly.
 - **Not generated by this app**: status (`>`), bulletins/announcements
   (`:BLN...`), objects/items (`;`, `)`), weather (`_`), telemetry (`T`),
-  queries (`?`), third-party (`}`) and user-defined (`{`). They are received
-  or classified only where the parser supports them.
+  queries (`?`), third-party (`}`) and user-defined (`{`). APRS 1.29 receives
+  and stores general bulletins/announcements and configured group
+  bulletins/messages in the inbox; other types are classified for the station
+  list only.
 
 ## Message retries (1.25)
 
@@ -220,9 +290,9 @@ position report immediately with the current location:
   `\!` (Alternate Table Emergency)
 
 The position guard applies to all of them (`NO POSITION SET` if no live/static
-position). The `ALERT` setting is kept in the app options (`OPT_KEY` bits 3-4);
-keys 3/4 are one-shot and do not change the saved setting, so automatic
-beacons keep the chosen `ALERT` mode.
+position). The `ALERT` setting is kept in the app options (state record bits 3-4); keys
+3/4 are one-shot and do not change the saved setting, so automatic beacons
+keep the chosen `ALERT` mode.
 
 **Confirmation (1.27):** every alert/emergency beacon asks before keying:
 keys 3 and 4 (also key 1 when `ALERT` is active) open an `APRS ALERT` screen
