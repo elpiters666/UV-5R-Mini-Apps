@@ -187,6 +187,7 @@ static uint8_t    s_draw_step, s_draw_view;
 static bool       s_draw_active, s_draw_full;
 static uint16_t   s_step_mask;           /* targeted content steps to redraw (bit = view step) */
 static uint8_t    s_step_view;
+static bool       s_title_dirty;         /* frequency/region changed: redraw title on next settings step 0 */
 static char       s_say[22];
 static uint16_t   s_say_ms, s_stat_ms;
 static uint32_t   s_beacon_ms;           /* until the next timed beacon */
@@ -1518,8 +1519,10 @@ static void set_top_update(void)
 
 static void draw_set_step(unsigned step)
 {
-	if (step == 0 && !s_draw_full)
-		title();                         /* the frequency in the title follows FREQ/REGION edits */
+	if (step == 0 && !s_draw_full && s_title_dirty) {
+		title();                         /* only after a FREQ/REGION change, not on row scrolling */
+		s_title_dirty = false;
+	}
 	if (step == 0)
 		set_top_update();
 	if (step < SET_ROWS) {
@@ -2743,6 +2746,7 @@ static uint8_t choice(int by)
 				idx -= R_N;
 			s_region = (uint8_t)idx;
 			s_freq = REGIONS[idx].freq;
+			s_title_dirty = true;
 		}
 		return (uint8_t)idx;
 	}
@@ -2798,6 +2802,7 @@ static void edit_done(void)
 		}
 		s_freq = f;                          /* none typed: the region's again */
 		s_region = region_from_freq(s_freq);
+		s_title_dirty = true;
 	} else if (s_row == S_CALL) {
 		char cs[7];
 		uint8_t ss;
@@ -3121,6 +3126,7 @@ static void enter(void)
 	s_draw_step = 0;
 	s_step_mask = 0;
 	s_set_top = 0;
+	s_title_dirty = false;
 	if (unread()) {                      /* a message taken in the background: show it at once */
 		unsigned i = 0;
 		while (i < s_in_n && s_in[i].read)
@@ -3393,36 +3399,39 @@ static AppsResult_t tick(bool full)
 			s_redraw = true;
 	}
 	timers(s_view == V_LIST);
-	/* A full redraw or a view change cancels pending targeted steps. */
-	if (s_step_mask && (s_step_view != s_view || s_redraw || full))
-		s_step_mask = 0;
-	/* Targeted row redraw is one fast line and may run even while receiving; the full clear/title waits for quiet
-	 * so the 32-word FSK raw FIFO cannot overflow during a frame. */
-	if (s_step_mask && !s_draw_active) {
-		for (unsigned bit = 0; bit < 16u; bit++)
-			if (s_step_mask & (1u << bit)) {
-				s_step_mask &= (uint16_t)~(1u << bit);
-				draw_content_step(s_step_view, bit);
-				break;
-			}
-	} else if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u)) &&
-	           (s_draw_active || full || s_redraw || s_drawn != s_view)) {
-		bool need_full = full || (s_draw_active && s_draw_full) ||
-		                 (s_drawn != s_view && s_view <= V_DETAIL) ||
-		                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
-		                 (s_drawn >= V_MSG) != (s_view >= V_MSG) ||
-		                 s_view == V_CONFIRM;
+	/* Keep the existing reception guard untouched: no drawing while receiving, so the 32-word FSK raw
+	 * FIFO cannot overflow during a frame. */
+	if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
+		/* A full redraw or a view change cancels pending targeted steps. */
+		if (s_step_mask && (s_step_view != s_view || s_redraw || full))
+			s_step_mask = 0;
+		if (s_step_mask && !s_draw_active) {
+			unsigned done_steps = 0;
 
-		if (!s_draw_active || full || s_redraw || s_draw_view != s_view) {
-			s_draw_active = true;
-			s_draw_step = 0;
-			s_draw_view = s_view;
-			s_draw_full = need_full;
-			s_redraw = false;
-		}
-		if (s_draw_active && draw_step()) {
-			s_draw_active = false;
-			s_drawn = s_draw_view;
+			for (unsigned bit = 0; bit < 16u && done_steps < 3u; bit++)
+				if (s_step_mask & (1u << bit)) {
+					s_step_mask &= (uint16_t)~(1u << bit);
+					draw_content_step(s_step_view, bit);
+					done_steps++;
+				}
+		} else if (s_draw_active || full || s_redraw || s_drawn != s_view) {
+			bool need_full = full || (s_draw_active && s_draw_full) ||
+			                 (s_drawn != s_view && s_view <= V_DETAIL) ||
+			                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
+			                 (s_drawn >= V_MSG) != (s_view >= V_MSG) ||
+			                 s_view == V_CONFIRM;
+
+			if (!s_draw_active || full || s_redraw || s_draw_view != s_view) {
+				s_draw_active = true;
+				s_draw_step = 0;
+				s_draw_view = s_view;
+				s_draw_full = need_full;
+				s_redraw = false;
+			}
+			if (s_draw_active && draw_step()) {
+				s_draw_active = false;
+				s_drawn = s_draw_view;
+			}
 		}
 	}
 	return APPS_STAY;
