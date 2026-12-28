@@ -1,7 +1,7 @@
 {
   "name": "APRS",
   "title": "APRS",
-  "version": "1.27",
+  "version": "1.28",
   "category": "Digital",
   "description": "Sends your position, lists the stations it hears, and sends and reads messages with APRS-standard formats and retries. A paired phone can also send position updates over Bluetooth LE ($GPS,lat,lon or NMEA $GPRMC/$GPGGA) while the app is open or in MODULATION=APRS; BLE, FORMAT and SAVE POS in the settings turn the link on or off, pick the accepted format and let a fix update the LAT/LON settings (the static position stays the default). The BLE link pauses while the radio receives or transmits and for 3 s after the carrier; pending messages survive opening the app, beacons are blocked without a position, and ALERT/OFF/EMERGENCY adds the APRS alert/emergency comment. REGION has APRS frequency templates by ISO 3166-1 country code, VHF and UHF where there is a channel. Or set MODULATION to APRS: the main screen shows each station heard, takes messages and sends your beacon.",
   "system": "1.0.22",
@@ -10,7 +10,7 @@
     "aprs.c",
     "aprs_pkt.c"
   ],
-  "news": "1.27: alert/emergency beacons (keys 3/4, ALERT setting or key 1 with ALERT) ask for confirmation and explain the implications before transmitting; 1.26: dedicated keys 3 = !ALERT! beacon and 4 = !EMERGENCY! beacon (location, emergency symbol \\!), plus ALERT setting for automatic beacons; 1.25: pending messages kept across background-to-app open, message retries until ACK or timeout, no-position beacon guard, ALERT/EMERGENCY position comment, BLE paused while the radio is busy, APRS symbol names in words; 1.24: receiver re-arms right after a decoded frame (messages and acknowledgements back to back), two-stream decoder uses half the scratch RAM; background MODULATION=APRS works without the debug monitor; 1.22: WIDE FM/FM check at start, 0xFFFC sync, no redraw during reception; 1.16: own 1200/2200 sampler decoder; 1.11: yellow Callsign line; 1.10: Callsign line; 1.9: blue position and age; 1.8: BLE on/off, $GPS/NMEA, SAVE POS, ISO 3166-1 frequency templates.",
+  "news": "1.28: app parser keeps the full reply-ack message number (MM}AA) so the ACK copies it exactly, matching firmware 1.0.28; 1.27: alert/emergency beacons (keys 3/4, ALERT setting or key 1 with ALERT) ask for confirmation and explain the implications before transmitting; 1.26: dedicated keys 3 = !ALERT! beacon and 4 = !EMERGENCY! beacon (location, emergency symbol \\!), plus ALERT setting for automatic beacons; 1.25: pending messages kept across background-to-app open, message retries until ACK or timeout, no-position beacon guard, ALERT/EMERGENCY position comment, BLE paused while the radio is busy, APRS symbol names in words; 1.24: receiver re-arms right after a decoded frame (messages and acknowledgements back to back), two-stream decoder uses half the scratch RAM; background MODULATION=APRS works without the debug monitor; 1.22: WIDE FM/FM check at start, 0xFFFC sync, no redraw during reception; 1.16: own 1200/2200 sampler decoder; 1.11: yellow Callsign line; 1.10: Callsign line; 1.9: blue position and age; 1.8: BLE on/off, $GPS/NMEA, SAVE POS, ISO 3166-1 frequency templates.",
   "warning": "Experimental. BLE GPS updates need a phone paired with the radio.",
   "needs": "APP_Background",
   "picture": "aprs.png"
