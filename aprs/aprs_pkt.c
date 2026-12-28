@@ -2,6 +2,7 @@
 #include "radio/aprs.h"
 #include "radio/aprsconf.h"
 #include "radio/ax25.h"
+#include "aprs_inbox.h"
 
 /* APRS symbol descriptions, from the table in the APRS Symbol Reference
  * (APRS-Symbols.pdf, as published on how.aprs.works/aprs-symbols).  The
@@ -380,7 +381,70 @@ static void message(AprsHeard_t *h, const char *from)
 	h->seq[n] = 0;
 }
 
-bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
+static bool starts_with(const char *s, const char *p)
+{
+	while (*p)
+		if (*s++ != *p++)
+			return false;
+	return true;
+}
+
+static bool all_spaces(const char *s, unsigned n)
+{
+	while (n--)
+		if (*s++ != ' ')
+			return false;
+	return true;
+}
+
+/* Mic-E destination bytes 1-3 carry the position-comment bits A/B/C in their
+ * character ranges (APRS 1.2 chapter 10): plain digits (and L for a space
+ * digit) are 0, A-K are 1 (Custom), P-Z are 1 (Std). All three 0 is Emergency. */
+static bool mice_comment_emergency(const char *dst, unsigned n)
+{
+	if (n < 3u)
+		return false;
+	for (unsigned i = 0; i < 3u; i++) {
+		char c = dst[i];
+		if (!((c >= '0' && c <= '9') || c == 'L'))
+			return false;
+	}
+	return true;
+}
+
+/* APRS 1.2 chapter 14 message classification from the raw 9-character addressee. */
+static uint8_t message_class(const char *to)
+{
+	if (to[0] == 'B' && to[1] == 'L' && to[2] == 'N') {
+		if (digit(to[3]) && all_spaces(to + 4, 5u))
+			return APRS_K_BULLETIN;
+		if (to[3] >= 'A' && to[3] <= 'Z' && all_spaces(to + 4, 5u))
+			return APRS_K_ANNOUNCE;
+		if (digit(to[3]) && !all_spaces(to + 4, 5u))
+			return APRS_K_GROUP_BULLETIN;
+	}
+	return APRS_K_MSG_OTHER;
+}
+
+bool APRS_GroupMatch(const char *to, const char *grp)
+{
+	bool set = false;
+
+	for (unsigned i = 0; i < APRS_GRP_LEN; i++) {
+		if (grp[i] != ' ')
+			set = true;
+		if (to[i] != grp[i])
+			return false;
+	}
+	if (!set)
+		return false;
+	for (unsigned i = APRS_GRP_LEN; i < 9u; i++)
+		if (to[i] != ' ')
+			return false;
+	return true;
+}
+
+bool APRS_DescribeEx(const char *t, const char *me, AprsHeard_t *h, AprsInfo_t *inf)
 {
 	const char *gt = t, *info, *k;
 	char dst[7];
@@ -390,6 +454,14 @@ bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
 	h->has_pos = false;
 	h->lat = h->lon = 0;
 	h->sym_table = h->sym = 0;
+	if (inf) {
+		inf->kind = APRS_K_OTHER;
+		inf->flags = 0;
+		inf->id = 0;
+		inf->grp = 0;
+		for (unsigned i = 0; i < sizeof inf->to; i++)
+			inf->to[i] = 0;
+	}
 	while (*gt && *gt != '>')
 		gt++;
 	if (*gt != '>' || gt == t)
@@ -421,13 +493,20 @@ bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
 		copy(h->kind, "MIC-E", sizeof h->kind);
 		if (n == 6u)
 			parse_mice(dst, info + 1, h);
+		if (mice_comment_emergency(dst, n) && inf)
+			inf->flags |= APRS_X_EMERGENCY;
 		break;
 	case ':': {                           /* :ADDRESSEE:text */
-		char to[10];
-		unsigned m = 0;
-		for (k = info + 1; *k && *k != ':' && m < 9u; k++)
-			if (*k != ' ')
-				to[m++] = *k;
+		char raw[10], to[10];
+		unsigned m = 0, r = 0;
+		for (k = info + 1; r < 9u && *k && *k != ':'; k++)
+			raw[r++] = *k;
+		while (r < 9u)
+			raw[r++] = ' ';
+		raw[9] = 0;
+		for (unsigned i = 0; i < 9u; i++)
+			if (raw[i] != ' ')
+				to[m++] = raw[i];
 		to[m] = 0;
 		{
 			bool mine = me && *me;
@@ -437,8 +516,29 @@ bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
 					mine = false;
 			copy(h->kind, mine ? "MSG ME" : "MSG", sizeof h->kind);
 			copy(h->text, *k == ':' ? k + 1 : info + 1, sizeof h->text);
-			if (mine)
+			if (inf) {
+				for (unsigned i = 0; i < 10u; i++)
+					inf->to[i] = raw[i];
+			}
+			if (mine) {
 				message(h, *k == ':' ? k + 1 : info + 1);
+				if (inf) {
+					if (h->kind[0] == 'A' && h->kind[1] == 'C')
+						inf->kind = APRS_K_ACK;
+					else if (h->kind[0] == 'R' && h->kind[1] == 'E')
+						inf->kind = APRS_K_REJ;
+					else
+						inf->kind = APRS_K_MSG_ME;
+				}
+			} else if (inf) {
+				inf->kind = message_class(raw);
+				if (inf->kind == APRS_K_BULLETIN)
+					inf->id = (uint8_t)raw[3];
+				else if (inf->kind == APRS_K_ANNOUNCE)
+					inf->id = (uint8_t)raw[3];
+				else if (inf->kind == APRS_K_GROUP_BULLETIN)
+					inf->id = (uint8_t)raw[3];
+			}
 		}
 		break;
 	}
@@ -450,7 +550,20 @@ bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
 	case '}': copy(h->kind, "3RD PT", sizeof h->kind); copy(h->text, info + 1, sizeof h->text); break;
 	default:  copy(h->kind, "OTHER", sizeof h->kind);  copy(h->text, info, sizeof h->text); break;
 	}
+	if (inf) {
+		if (h->has_pos && h->sym == '!' && h->sym_table != '/')
+			inf->flags |= APRS_X_EMERGENCY;
+		if (starts_with(h->text, "!EMERGENCY!"))
+			inf->flags |= APRS_X_EMERGENCY;
+		else if (starts_with(h->text, "!ALERT!"))
+			inf->flags |= APRS_X_ALERT;
+	}
 	return true;
+}
+
+bool APRS_Describe(const char *t, const char *me, AprsHeard_t *h)
+{
+	return APRS_DescribeEx(t, me, h, 0);
 }
 
 /* ------------------------------------------------------------------ distance */
