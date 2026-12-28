@@ -23,6 +23,17 @@ Region 2 default; they have no listed national channel), UY/PY 144.930, BR 145.5
 JP 144.660, CN 144.640, KR 144.620, TH 145.525, AU 145.175, NZ 144.575. UHF (70 cm), where a channel exists:
 AR 430.930 (ENACOM), EU 432.500 (IARU R1), JP 431.040, AU 439.100, NZ 432.575. Choosing a template sets `FREQ`.
 
+## Bandwidth and receive
+
+APRS is 1200/2200 Hz Bell 202 AFSK, so the APRS app forces **WIDE FM**: when it opens, and once a second while it runs
+(foreground or as `MODULATION = APRS`), it clears `narrow`/`wfm`, calls `RADIO_Apply()` and checks the BK4819 filter
+register (`REG_43 == 0x3028`), re-applying the wide filter if the radio changed it. The previous VFO settings come
+back when the app closes.
+
+Receive uses the BK4819 FSK modem as a 2400 samples/s sampler (the same approach as TNC BLE): the app decodes both
+sample streams itself (NRZI, flags, bit stuffing, FCS) and checks the FIFO every tick, draining it up to 8 reads so a
+full FIFO does not overflow. The FSK receive path is experimental on this radio.
+
 ## Radio side
 
 1. Pair the phone once (the default firmware, `ENABLE_BT_PAIRED_ONLY=1`, only lets paired hosts use the serial link):

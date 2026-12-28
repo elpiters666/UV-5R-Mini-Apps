@@ -1,7 +1,7 @@
 {
   "name": "APRS",
   "title": "APRS",
-  "version": "1.11",
+  "version": "1.17",
   "category": "Digital",
   "description": "Sends your position, lists the stations it hears, and sends and reads messages. A paired phone can also send position updates over Bluetooth LE ($GPS,lat,lon or NMEA $GPRMC/$GPGGA) while the app is open or in MODULATION=APRS; BLE, FORMAT and SAVE POS in the settings turn the link on or off, pick the accepted format and let a fix update the LAT/LON settings (the static position stays the default). REGION has APRS frequency templates by ISO 3166-1 country code, VHF and UHF where there is a channel. Or set MODULATION to APRS: the main screen shows each station heard, takes messages and sends your beacon.",
   "system": "1.0.22",
@@ -10,7 +10,7 @@
     "aprs.c",
     "aprs_pkt.c"
   ],
-  "news": "1.11: Callsign in yellow with a space after the colon; 1.10: Callsign:xxxx line above the BLE position and age on the list screen; 1.9: position and age together; 1.8: BLE on/off, $GPS or NMEA format and SAVE POS options; ISO 3166-1 country APRS frequency templates with UHF where available.",
+  "news": "1.17: APRS forces WIDE FM bandwidth (filters and checks REG_43) and drains the FSK receive FIFO; 1.16: 1200/2200 receive with the app's own sampler decoder; 1.11: Callsign in yellow with a space after the colon; 1.10: Callsign line above the position and age; 1.9: position and age together; 1.8: BLE on/off, $GPS or NMEA format and SAVE POS options; ISO 3166-1 country APRS frequency templates with UHF where available.",
   "warning": "Experimental. BLE GPS updates need a phone paired with the radio.",
   "needs": "APP_Background",
   "picture": "aprs.png"

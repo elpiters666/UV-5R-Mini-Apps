@@ -45,6 +45,8 @@
  * Keys on the list: UP/DOWN pick, MENU the station's details, 1 beacon, 2 messages, 0 the other receive mode, * settings,
  * EXIT back. */
 #include "app/userapp.h"
+#include "app/scratch.h"
+#include "driver/system.h"
 #define APP_MODE 1                       /* MODULATION: APRS (gAppMode) */
 #include "app/app.h"
 #include "app/appdata.h"
@@ -62,6 +64,7 @@
 #include "ui/status.h"
 #include "ui/textentry.h"
 #include "ui/theme.h"
+
 
 #define HEARD_N      6u                  /* 8 until 1.3: apps have 1536 bytes of RAM */
 #define ROW_Y(r)     ((uint8_t)(26u + 11u * (r)))
@@ -142,7 +145,24 @@ static uint8_t    s_old_region;          /* the REGION index before editing it *
 static uint8_t    s_old;                 /* a choice row's value before UP/DOWN, for EXIT */
 static Vfo_t      s_vfo_was;
 static Heard_t    s_heard[HEARD_N];
-static uint8_t    s_n, s_sel, s_view, s_row, s_mode;
+static uint8_t    s_n, s_sel, s_view, s_row, s_mode;   /* s_mode: 0 Bell 202 1200/2200, 1 FFSK 1200/2400 */
+/* 1200/2200 receive: as TNC BLE's, the chip samples at 2400 (2 samples a bit) in ~2 kB windows and both sample
+ * streams are decoded here (NRZI, flags, stuffing, FCS); 1200/2400 keeps the firmware's own receive. */
+static uint8_t    s_os;                 /* 1: the app's own decoder is on (Bell 202) */
+static uint8_t    s_dxph;
+static uint16_t   s_dxlast;
+static uint32_t   s_dxms, s_flagms;
+#if DEBUGGING
+static uint16_t  *s_dbg;
+static uint16_t   s_dbg_n;
+#endif
+static void dx_reset(void);
+static void rx_start(void)
+{
+	s_os = s_mode ? 0u : 1u;
+	FSKRX_Start(s_mode ? 1u : 0u);
+	dx_reset();
+}
 static bool       s_redraw;
 static uint8_t    s_drawn = 0xFF;        /* the view drawn last: another one needs the whole screen */
 static char       s_say[22];
@@ -1060,7 +1080,7 @@ static bool tx_frame(const uint8_t *f, unsigned n, const char *done)
 	}
 	gVfo.tx_tone = tone;
 	gVfo.ptt_id = pid;
-	FSKRX_Start(s_mode);
+	rx_start();
 	if (!ok) {
 		const char *why = RADIO_TxRefusal();
 		if (done)
@@ -1286,6 +1306,208 @@ static void heard(const uint8_t *frame, unsigned len)
 	s_redraw = true;
 }
 
+/* ---- 1200/2200 receive (see "The firmware writes its own REG_72..." below) */
+#define DX_MAX   332u                   /* longest frame kept, FCS included */
+typedef struct {
+	uint8_t  lvl, ones, ok;
+	uint16_t nb;                        /* bits collected since the last flag */
+	uint8_t  buf[DX_MAX];
+} Dx_t;
+static Dx_t    *s_dx;                   /* [4] in the scratch RAM, 0 if there is no room */
+static uint32_t s_wstart, s_quiet;      /* window start, last carrier */
+
+static void dx_reset(void)
+{
+	if (!s_dx) {
+		uint32_t len = 0;
+		uint8_t *m = SCRATCH_Get(&len);
+		if (!m || len < 4u * sizeof(Dx_t))
+			return;
+		s_dx = (Dx_t *)m;
+	}
+	for (unsigned k = 0; k < 4u; k++) {
+		s_dx[k].ones = 0;
+		s_dx[k].ok = 0;
+		s_dx[k].nb = 0;
+	}
+	s_dxph = 0;
+}
+
+/* CRC-16/X.25, low byte first on the air: the core's AX25_Fcs is not in the app API. */
+static uint16_t ax25_fcs(const uint8_t *p, unsigned n)
+{
+	uint16_t crc = 0xFFFFu;
+
+	while (n--) {
+		crc ^= *p++;
+		for (int k = 0; k < 8; k++)
+			crc = (crc & 1u) ? (uint16_t)((crc >> 1) ^ 0x8408u) : (uint16_t)(crc >> 1);
+	}
+	return (uint16_t)~crc;
+}
+
+static void dx_frame(Dx_t *x, unsigned nbytes)
+{
+	uint16_t f;
+	uint32_t now;
+
+	if (nbytes < 18u)
+		return;
+	f = ax25_fcs(x->buf, nbytes - 2u);
+	if (f != (uint16_t)(x->buf[nbytes - 2u] | (x->buf[nbytes - 1u] << 8)))
+		return;
+	now = SYSTEM_Ms();
+	if (f == s_dxlast && now - s_dxms < 3000u)
+		return;                         /* the other stream's copy */
+	s_dxlast = f;
+	s_dxms = now;
+	heard(x->buf, nbytes - 2u);
+}
+
+static void dx_bit(Dx_t *x, uint8_t bit)
+{
+	if (bit) {
+		if (x->ones < 7u)
+			x->ones++;
+		if (x->ones >= 7u) {
+			x->ok = 0;              /* 7 ones: not a frame, wait for a flag */
+			return;
+		}
+		if (x->ok) {
+			if (x->nb >= DX_MAX * 8u) {
+				x->ok = 0;
+				return;
+			}
+			if (!(x->nb & 7u))
+				x->buf[x->nb >> 3] = 0;
+			x->buf[x->nb >> 3] |= (uint8_t)(1u << (x->nb & 7u));
+			x->nb++;
+		}
+		return;
+	}
+	if (x->ones == 5u) {                /* a stuffed 0 */
+		x->ones = 0;
+		return;
+	}
+	if (x->ones == 6u) {                /* a flag: what came before it is a frame, if it fits */
+		if (x->ok && x->nb == 7u)
+			s_flagms = SYSTEM_Ms();  /* flag right after flag: a preamble or a frame's end */
+		if (x->ok && x->nb >= 7u && !((x->nb - 7u) & 7u))
+			dx_frame(x, (x->nb - 7u) >> 3);
+		x->ok = 1;
+		x->nb = 0;
+		x->ones = 0;
+		return;
+	}
+	x->ones = 0;
+	if (x->ok) {
+		if (x->nb >= DX_MAX * 8u) {
+			x->ok = 0;
+			return;
+		}
+		if (!(x->nb & 7u))
+			x->buf[x->nb >> 3] = 0;
+		x->nb++;
+	}
+}
+
+static void dx_sample(uint8_t lv)
+{
+	unsigned p = s_dxph;
+	Dx_t *x = &s_dx[p];
+	uint8_t bit = (uint8_t)(lv == x->lvl);   /* NRZI: no change = 1 */
+
+	if (++s_dxph > s_os)
+		s_dxph = 0;
+	x->lvl = lv;
+	dx_bit(x, bit);
+}
+
+static void dx_word(uint16_t w)
+{
+	uint8_t b[2] = { (uint8_t)w, (uint8_t)(w >> 8) };   /* low byte first on air, its high bit first */
+	for (unsigned i = 0; i < 2u; i++)
+		for (int k = 7; k >= 0; k--)
+			dx_sample((uint8_t)((b[i] >> k) & 1u));
+}
+
+/* The firmware writes its own REG_72 (1200 bit clock) and REG_5D (250-byte window) at every arm: put ours in then and
+ * restart the receive FIFO. Never mid-window: once our long window is set this is a no-op until the next arm. */
+static void rx_patch(void)
+{
+	uint16_t r = BK4819_ReadRegister(0x58), r59;
+	uint16_t d = BK4819_ReadRegister(0x5D), c = BK4819_ReadRegister(0x72);
+
+	if (!s_os || !(r & 1u))
+		return;                         /* not ours, or FSK receive not on */
+	if ((d & 0x00E0u) == 0x00E0u && c == 24778u)
+		return;
+	r59 = (uint16_t)(BK4819_ReadRegister(0x59) & 0x00FFu);
+	BK4819_WriteRegister(0x72, 24778u);  /* 2400: two samples a bit */
+	BK4819_WriteRegister(0x5D, (uint16_t)(d | 0x00E0u));
+	BK4819_WriteRegister(0x59, (uint16_t)(0x4000u | r59));
+	BK4819_WriteRegister(0x59, (uint16_t)(0x1000u | r59));
+}
+
+/* A window ends after its 2042 bytes (6.8 s) wherever it is, maybe in a frame; the next one starts at the next sync, and
+ * the chip finds none while a strong signal is on. So a window over 5 s old is restarted early in a quiet moment: no
+ * squelch for 300 ms and no flag pair in the decoder for 1 s. */
+static void win_tick(void)
+{
+	uint32_t now = SYSTEM_Ms();
+
+	if (RADIO_Carrier())
+		s_quiet = now;
+	if (!s_os || now - s_wstart < 5000u || now - s_quiet < 300u || now - s_flagms < 1000u)
+		return;
+	s_wstart = now;
+	s_quiet = now;
+	FSKRX_Start(s_mode ? 1u : 0u);
+}
+
+/* feed the app's decoder with the words the chip took since the last tick */
+static void raw_stream(void)
+{
+	static uint16_t lw, ls;
+	const FskRxStat_t *st = FSKRX_Stat();
+	uint16_t w[FSKRX_RAW];
+	unsigned n, d, i;
+
+	if (!st)
+		return;
+	if (st->syncs != ls) {
+		ls = st->syncs;
+		s_wstart = SYSTEM_Ms();
+		dx_reset();                     /* a new window: the samples start over */
+#if DEBUGGING
+		if (!s_dbg) {
+			uint32_t dl = 0;
+			uint8_t *dm = SCRATCH_Get(&dl);
+			if (dm && dl >= 4096u)
+				s_dbg = (uint16_t *)(dm + 2048);
+		}
+		s_dbg_n = 0;
+#endif
+	}
+	d = (uint16_t)(st->words - lw);
+	if (!d)
+		return;
+	lw = st->words;
+	n = FSKRX_Raw(w);
+	if (d > n) {                        /* fell behind: what is left is not contiguous */
+		dx_reset();
+		d = n;
+	}
+	if (s_os && s_dx)
+		for (i = n - d; i < n; i++) {
+#if DEBUGGING
+			if (s_dbg && s_dbg_n < 1024u)
+				s_dbg[s_dbg_n++] = w[i];
+#endif
+			dx_word(w[i]);
+		}
+}
+
 /* The acknowledgement and the timed beacon, both only when nobody else is on the channel. beacon: it may go now (the app:
  * only on the list, not while something is typed) */
 static void timers(bool beacon)
@@ -1310,6 +1532,33 @@ static void timers(bool beacon)
 			s_beacon_ms = 0;
 		else
 			send_beacon();
+	}
+}
+
+
+/* APRS is 1200/2200 AFSK: the radio has to stay in WIDE FM while the app uses it (the narrow filter cuts the 2200 Hz
+ * tone). Set it before any use and check the chip's filter register; put it back if the radio changed it. */
+static void wide_set(void)
+{
+	if (gVfo.narrow || gVfo.wfm) {
+		gVfo.narrow = false;
+		gVfo.wfm = false;
+		RADIO_Apply();
+	}
+	if (BK4819_ReadRegister(0x43) != 0x3028) {   /* BK4819_SetFilterBandwidth: the wide FM filter */
+		RADIO_Apply();
+		if (BK4819_ReadRegister(0x43) != 0x3028)
+			BK4819_WriteRegister(0x43, 0x3028);
+	}
+}
+
+static void wide_tick(void)
+{
+	static uint32_t last;
+
+	if (SYSTEM_Ms() - last >= 1000u) {
+		last = SYSTEM_Ms();
+		wide_set();
 	}
 }
 
@@ -1345,9 +1594,17 @@ static void vm_tick(bool run)
 		return;
 	}
 	gps_poll();
-	if ((n = FSKRX_Poll(&f)) != 0)
+	if (s_os) {
+		for (unsigned k = 0; k < 8u; k++) {   /* drain the FIFO: FULL is level-set while it stays above the level */
+			(void)FSKRX_Poll(&f);
+			rx_patch();
+			raw_stream();
+		}
+		win_tick();
+	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 	timers(true);
+	wide_tick();
 	vm_regs();                           /* one register read a tick */
 }
 
@@ -1368,11 +1625,12 @@ static void start(bool fresh)
 	if (fresh || !s_beacon_ms || s_beacon_ms > every_ms())
 		s_beacon_ms = every_ms();        /* as a mode: kept while it stops and starts again */
 	s_last = gAppsUptimeMs;
-	FSKRX_Start(s_mode);
+	rx_start();
 }
 
 static void vm_start(void)
 {
+	wide_set();
 	vm_regs();
 	start(false);
 	gps_clear();
@@ -1408,7 +1666,7 @@ static uint8_t choice(int by)
 	default:
 		if (by) {
 			s_mode ^= 1u;
-			FSKRX_Start(s_mode);
+			rx_start();
 		}
 		return s_mode;
 	}
@@ -1633,9 +1891,33 @@ static bool mon(const char *a)
 		}
 		return true;
 	}
+	if (mword(&a, "dump")) {
+		o = put(b, "@dbg ");
+		o = APPS_PutInt(o, s_dbg_n);
+		*o = 0;
+		MON_Line(b);
+		for (unsigned i = 0; s_dbg && i < s_dbg_n; ) {
+			o = put(b, "@");
+			for (unsigned k = 0; k < 24u && i < s_dbg_n; k++, i++) {
+				o = ph(o, s_dbg[i], 4);
+				*o++ = ' ';
+			}
+			*o = 0;
+			MON_Line(b);
+		}
+		return true;
+	}
+	if (mword(&a, "fw")) {            /* TEMP: the firmware's own mode 0 decoder, no patch */
+		s_mode = 0;
+		s_os = 0;
+		FSKRX_Start(0);
+		dx_reset();
+		s_redraw = true;
+		return true;
+	}
 	if (mword(&a, "mode")) {
 		s_mode = (uint8_t)(mhex(&a) & 1u);
-		FSKRX_Start(s_mode);
+		rx_start();
 		s_redraw = true;
 		return true;
 	}
@@ -1645,7 +1927,7 @@ static bool mon(const char *a)
 		return true;
 	}
 	if (mword(&a, "restart")) {
-		FSKRX_Start(s_mode);
+		rx_start();
 		return true;
 	}
 	if (mword(&a, "beacon")) {
@@ -1696,7 +1978,7 @@ static bool mon(const char *a)
 		heard(f, n - 2u);
 		return true;
 	}
-	MON_Line("@app: stat raw mode N sync HHHH LLLL restart beacon conf heard TNC2");
+	MON_Line("@app: stat raw dump mode N fw sync HHHH LLLL restart beacon conf heard TNC2");
 	return mword(&a, "help");
 }
 #endif
@@ -1731,6 +2013,7 @@ static void enter(void)
 	gVfo.mod = MOD_FM;
 	gVfo.ptt_id = 0;
 	RADIO_Apply();
+	wide_set();
 	start(true);
 	gps_clear();
 #if DEBUGGING
@@ -1827,8 +2110,11 @@ static AppsResult_t key(KEY_Code_t k)
 			s_view = V_LIST;
 			if (gVfo.freq != aprs_freq()) {
 				gVfo.freq = aprs_freq();
+				gVfo.narrow = false;
+				gVfo.wfm = false;
 				RADIO_Apply();
-				FSKRX_Start(s_mode);
+				wide_set();
+				rx_start();
 			}
 		} else if (k == KEY_ACT_UP)
 			s_row = (uint8_t)((s_row + S_N - 1u) % S_N);
@@ -1872,7 +2158,7 @@ static AppsResult_t key(KEY_Code_t k)
 		send_beacon();
 	else if (k == KEY_0) {
 		s_mode ^= 1u;
-		FSKRX_Start(s_mode);
+		rx_start();
 		say(s_mode ? "RX 1200/2400" : "RX 1200/2200");
 	}
 	s_redraw = true;
@@ -1885,8 +2171,15 @@ static AppsResult_t tick(bool full)
 	unsigned n;
 
 	gps_poll();
-	n = FSKRX_Poll(&f);
-	if (n)
+	wide_tick();
+	if (s_os) {                         /* Bell 202: the app's own decoder reads the samples */
+		for (unsigned k = 0; k < 8u; k++) {   /* drain the FIFO: FULL is level-set while it stays above the level */
+			(void)FSKRX_Poll(&f);
+			rx_patch();
+			raw_stream();
+		}
+		win_tick();
+	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 #if DEBUGGING
 	{
