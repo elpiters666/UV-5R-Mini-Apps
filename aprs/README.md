@@ -1,9 +1,10 @@
-# APRS — receive, background mode and bench verification
+# APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.24: the receive path changes, the HackRF bench
-tests, the background `MODULATION = APRS` mode, the dual-watch (A/B)
-feasibility analysis, the task-bar notification behaviour and the Android
-background GPS configuration.
+This page documents APRS 1.25: the receive path changes, the HackRF bench
+tests, the background `MODULATION = APRS` mode, APRS format conformance, message
+retries, alert/emergency, pending messages, BLE quiet gating, symbol names, the
+dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
+the Android background GPS configuration.
 
 > Test callsigns in this document (`N0CALL-1`, `N0CALL-2`, `N0CALL-3`, `N0CALL-1`)
 > are invented for bench testing. Test coordinates, device addresses and raw
@@ -17,7 +18,7 @@ The app uses the BK4819 FSK modem as a 2400 samples/s sampler (two samples per
 - `REG_72 = 24778` (2400 Hz sample clock), `REG_5D |= 0x00E0` (long capture
   window), sync word `0xFFFC` (the flags as they look at 2 samples/bit).
 - Both sample streams are decoded in the app (NRZI, flags, bit stuffing, FCS).
-  APRS 1.24 allocates only two `Dx_t` streams in scratch RAM (676 bytes).
+  APRS 1.25 allocates only two `Dx_t` streams in scratch RAM (676 bytes).
 - The FSK FIFO is polled as RNS TNC does; redraws are deferred while the
   carrier is on or while flags were seen in the last 1.5 s, so the FIFO does
   not overflow during a frame.
@@ -50,6 +51,7 @@ Verified in the tests:
 | HackRF TX message → radio → radio auto-ACK → HackRF RX | Message received (`HELLO BENCH`); ACK decoded: `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-1   :ack1`. |
 | Radio sent message → HackRF RX → HackRF ACK → radio | Radio transmitted `...:TEST{01`; HackRF decoded it and sent `:N0CALL-1 :ack01`; radio showed `IT WAS RECEIVED` / `MESSAGE RECEIVED`. |
 | APRS 1.24 background mode | Main screen in VFO at 144.390 with `APRS W L`; message from `N0CALL-2` showed note `MSG FROM N0CALL-2` and the radio's auto-ACK was decoded by HackRF; status from `N0CALL-3` showed `N0CALL-3 STATUS` on the main screen bottom line. |
+| APRS 1.25 background mode, BLE ON | Message from `N0CALL-5` was kept across the background-to-app hand-over: the APRS app opened directly on `TEST MESSAGE` with its age; BLE quiet gating left the background receiver working. |
 
 Bench parameters that worked: 144.390 MHz, 2.4 MS/s HackRF sample rate, TX
 deviation about 8 kHz (5 kHz also worked) and TX gain about 10–15 dB. A
@@ -78,7 +80,7 @@ the APRS app's `FREQ`/`REGION` before leaving it) to choose the channel.
   envelope icon in the top bar until the app is opened; the main-screen bottom
   line shows `MSG FROM <call>` for 8 s. Status/positions use `APP_ModeSay()` on
   the bottom line (`<call> <KIND>`/distance).
-- Verified on radio with APRS 1.24 (see table above). A debug build with
+- Verified on radio with APRS 1.24/1.25 (see table above). A debug build with
   `DEBUGGING=1` must not be used for background tests: the diagnostic monitor's
   `SCRATCH_Get()` call ends the background app on the first sync. Release build
   1.24 has no forced `DEBUGGING`.
@@ -108,7 +110,7 @@ is documented here as a design prerequisite rather than implemented.
 
 The core provides one notification icon: `UI_F_NEWS`, the envelope drawn in
 the top bar by `APP_Notify()` while `s_news` points at the background app.
-APRS 1.24 uses it for received messages; opening the app clears it.
+APRS 1.25 uses it for received messages; opening the app clears it.
 
 The APRS app parses `POS`, `STATUS`, `OBJECT`, `ITEM`, `WX`, `TELEM`, `3RD PT`,
 `MSG`/`MSG ME`, `ACK`, `REJ`, `MIC-E` and `OTHER`. In background, only
@@ -127,3 +129,114 @@ current phone fix as `$GPS,lat,lon` over the Nordic UART Service every five
 minutes, even with the phone locked in the background. The exported macro has
 the radio's BLE address replaced by `AA:BB:CC:DD:EE:FF`; replace it after
 import. No coordinates, device addresses or personal data are included.
+
+
+## Pending messages across background and foreground (1.25)
+
+A message received while the app runs as `MODULATION = APRS` used to disappear
+when the app was opened: the core clears shared app RAM (`ram_init`) on
+`MODULES_Open()` and the storage API refuses writes from a background tick.
+The inbox (`Msg_t s_in[2]`) is now also kept in a checksummed record at offset
+1024 of the scratch RAM already used by the receive decoder (`PEND_SCRATCH_OFF`,
+after the two `Dx_t` streams). The record is written whenever the inbox changes
+(new message or read state). When the app opens in the foreground it restores
+the inbox from scratch, saves it to the app's own storage (`PEND_KEY`), and
+opens the newest unread message directly; a valid storage record is used when
+scratch was overwritten by another app. Background mode itself does not write
+the external flash (the storage API keeps its rule). If no unread message is
+present the normal list is shown. The app keeps the last two messages.
+
+## Position guard (1.25)
+
+`send_beacon()` computes the effective position from the live BLE fix
+(`s_gps_ok`) or the static `LAT`/`LON` setting. If neither is set, or the result
+is `0,0`, the beacon is refused with `NO POSITION SET`; the radio never
+transmits a fake `0000.00N/00000.00W` location. The same guard applies to
+automatic and manual beacons.
+
+## APRS format conformance and generated message types
+
+Checked against the APRS Protocol Reference 1.2 (`APRS12c`, the current
+compilation linked by How APRS Works; APRS101 is obsolete) and *Understanding
+APRS Packets*:
+
+- **Position report / beacon**: `APRS/POSITION` uses `=` (position without
+  timestamp, APRS messaging) + `ddmm.hhN` + symbol table + `dddmm.hhW` +
+  symbol code + comment `Open-UV5R-Mini` (Chapter 8; fixed 8/9-character
+  lat/long, comment <= 43 characters). Destination `APZUV5` is an allowed
+  experimental `APZxxx` software identifier (Chapter 4); `WIDE1-1,WIDE2-1` is
+  the typical digipeater path. Valid primary symbols `[ > - b k R Y j` are used
+  for the eight configured icons.
+- **User messages**: `:` + 9-character space-padded addressee + `:` + text
+  (up to 40 in the UI, standard 67) + `{NN` (two-digit number). The UI's
+  allowed characters exclude `{`, and `AX25_ParseCall` validates the addressee
+  (Chapter 14).
+- **Acknowledgements**: `:ADDRESSEE:ackNN` copies the received message number
+  (1-5 characters) without appending a message identifier; `rej` is recognised
+  but not generated (Chapter 14).
+- **Reply-ACK `{MM}AA`**: the firmware parser stopped at `}` and lost `AA`, so
+  the app would answer `ackMM` instead of the required exact `ackMM}AA`. A
+  firmware PR fixes the parser and adds regression checks:
+  https://github.com/MegaTheLEGEND/Open-UV5R-Mini/pull/266 (branch
+  `elpiters666:fix/aprs-reply-ack-seq`). Outgoing messages remain the valid
+  short `{NN}` format; the app can now ACK incoming `{MM}AA` messages exactly.
+- **Not generated by this app**: status (`>`), bulletins/announcements
+  (`:BLN...`), objects/items (`;`, `)`), weather (`_`), telemetry (`T`),
+  queries (`?`), third-party (`}`) and user-defined (`{`). They are received
+  or classified only where the parser supports them.
+
+## Message retries (1.25)
+
+Messages with a message identifier are repeated until ACK/REJ or timeout
+(APRS 1.2 Chapter 14). The app uses the de-facto APRS messaging schedule:
+immediate send, retry after 30 s, then every 60 s through the first 5 minutes,
+then every 5 minutes until about one hour; the status line shows `SENT, NO
+ANSWER YET`, `IT WAS RECEIVED`, `IT WAS REFUSED` or `DELIVERY FAILED` (with a
+beep on failure). Retries reuse the same message number, wait while the
+channel is busy (`RADIO_Carrier`), do not retry after ACK/REJ, and stop if the
+user edits the message. The same message number and text are used for each
+attempt. Retries run while the APRS app is open in the foreground.
+
+## Alert and emergency (`ALERT`, 1.25)
+
+The settings row `ALERT` selects `OFF`, `ALERT` or `EMERGENCY`. When set, every
+beacon built by the app starts its comment field with `!ALERT!` or
+`!EMERGENCY!` (the APRS emergency-code convention; `!EMERGENCY!` must be at the
+start of the free-field position/object comment), and `EMERGENCY` also
+transmits the Alternate Symbol Table `\!` Emergency symbol. Pressing `1` on
+the list (or the automatic beacon timer) sends the alert position report;
+`OFF` restores the normal `Open-UV5R-Mini` comment and selected icon. The
+setting is kept in the app options (`OPT_KEY` bits 3-4). References:
+`APRS-Symbols.pdf` (`\!` Emergency) and the WB4APR emergency/alert comment
+convention (`!EMERGENCY!`, `!ALERT!`).
+
+## APRS symbol names (1.25)
+
+No bitmap symbols are stored. `APRS_SymbolName()` in `aprs_pkt.c` contains the
+two 94-entry APRS symbol name tables from `APRS-Symbols.pdf` (Primary `/` and
+Alternate `\`, with overlays `0-9`/`A-Z`/compressed `a-j` mapped per the
+specification). The station detail screen shows the documented name in words
+(for example `ICON EMERGENCY` or `ICON CAR 3`) instead of raw code characters;
+unknown/empty entries fall back to the raw two-character code. The table is
+read-only (`const`, about 4.4 KB) with no RAM cost; the APRS module is about
+23 KB (6 shelf sectors, well below the 48 KB big slot).
+
+## BLE quiet gating (1.25)
+
+While the APRS app is open or in `MODULATION = APRS`, `gps_poll()` stops the
+BLE GPS serial link (`BT_Init(0)`) when the radio is transmitting
+(`RADIO_State() == RADIO_TX`), when a carrier is present (`RADIO_Carrier()`),
+or while flags were decoded in the last 1.5 s. After the last activity it
+keeps the link off for a 3 s guard (`BLE_GUARD_MS`); any new carrier restarts
+the guard. Only after continuous quiet does it call `BT_Init(gps_rx_cb)` again.
+This avoids BLE advertising/connection bursts during reception and transmitted
+audio. The radio's own `BLUETOOTH` setting should stay OFF (as in the Android
+setup) so the core monitor does not advertise beside the app; if it is ON the
+core monitor can keep the link advertised as documented in
+[gps_ble/README.md](gps_ble/README.md). The link is also stopped at the start
+and end of every APRS transmission (`tx_frame`).
+
+## Firmware PRs related to this work
+
+- Reply-ACK message number preservation:
+  https://github.com/MegaTheLEGEND/Open-UV5R-Mini/pull/266

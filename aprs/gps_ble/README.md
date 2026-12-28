@@ -15,6 +15,17 @@ Settings (`*` in the APRS app, eight rows at a time; the list screen shows the l
 
 These three options are kept in the app's own flash (`OPT_KEY`), separately from the 10-byte APRS settings.
 
+## BLE quiet gating (APRS 1.25)
+
+While the APRS app is open or running as `MODULATION = APRS`, the serial link
+is stopped (`BT_Init(0)`) while the radio transmits, while a carrier is open
+(`RADIO_Carrier()`), and while flags were decoded in the last 1.5 s. It stays
+off for 3 s after the last activity (`BLE_GUARD_MS`); a new carrier restarts
+the wait. After 3 s of continuous quiet the app starts the link again with
+`BT_Init(gps_rx_cb)`. The link is also stopped before and after every APRS
+transmission. Keep the radio's `BLUETOOTH` setting **OFF** so the core monitor
+does not run its own advertising beside the app.
+
 ## Frequency templates
 
 The `REGION` setting cycles through APRS frequency templates labelled with the ISO 3166-1 alpha-2 country code and the

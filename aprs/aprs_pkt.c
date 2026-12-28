@@ -3,6 +3,93 @@
 #include "radio/aprsconf.h"
 #include "radio/ax25.h"
 
+/* APRS symbol descriptions, from the table in the APRS Symbol Reference
+ * (APRS-Symbols.pdf, as published on how.aprs.works/aprs-symbols).  The
+ * 94 codes are the printable ASCII characters 0x21..0x7e, in order.  Text
+ * only: the radio's small font is used instead of bitmap glyphs. */
+static const char *const SYM_PRIMARY[94] = {
+	"POLICE, SHERIFF", "", "DIGI (GREEN STAR WITH WHITE CENTER)", "PHONE",
+	"DX CLUSTER", "HF GATEWAY", "SMALL AIRCRAFT", "MOBILE SATELLITE GROUND STATION",
+	"WHEELCHAIR (HANDICAPPED)", "SNOWMOBILE", "RED CROSS", "BOY SCOUTS",
+	"HOUSE QTH (VHF)", "X", "RED DOT", "0 CIRCLE",
+	"1 CIRCLE", "2 CIRCLE", "3 CIRCLE", "4 CIRCLE",
+	"5 CIRCLE", "6 CIRCLE", "7 CIRCLE", "8 CIRCLE",
+	"9 CIRCLE", "FIRE", "CAMPGROUND (PORTABLE OPS)", "MOTORCYCLE",
+	"RAILROAD ENGINE", "CAR", "FILE SERVER", "HURRICANE FUTURE PREDICTION",
+	"AID STATION", "BBS OR PBBS", "CANOE", "",
+	"EYEBALL (EVENTS, ETC.)", "FARM VEHICLE (TRACTOR)", "GRID SQUARE (6-CHARACTER)", "HOTEL (BLUE BED ICON)",
+	"TCP/IP ON AIR NETWORK STATION", "", "SCHOOL", "PC USER",
+	"MACAPRS", "NTS STATION", "BALLOON", "POLICE",
+	"TBD", "RECREATIONAL VEHICLE", "SPACE SHUTTLE", "SSTV",
+	"BUS", "AMATEUR TV", "NATIONAL WEATHER SERVICE SITE", "HELICOPTER",
+	"YACHT (SAIL BOAT)", "WINAPRS", "JOGGER, HUMAN/PERSON", "TRIANGLE (DF)",
+	"MAIL/POST OFFICE", "LARGE AIRCRAFT", "WEATHER STATION (BLUE)", "DISH ANTENNA",
+	"AMBULANCE", "BICYCLE", "INCIDENT COMMAND POST", "FIRE DEPARTMENT",
+	"HORSE (EQUESTRIAN)", "FIRE TRUCK", "GLIDER", "HOSPITAL",
+	"IOTA (ISLANDS ON THE AIR)", "JEEP", "TRUCK", "LAPTOP",
+	"MIC-E REPEATER", "NODE (BLACK BULLS-EYE)", "EMERGENCY OPERATIONS CENTER", "ROVER (PUPPY DOG)",
+	"GRID SQUARE SHOWN ABOVE 128M", "REPEATER", "SHIP (POWER BOAT)", "TRUCK STOP",
+	"TRUCK (18-WHEELER)", "VAN", "WATER STATION", "X-APRS (UNIX)",
+	"YAGI AT QTH", "TBD", "", "",
+	"", "",
+};
+static const char *const SYM_ALT[94] = {
+	"EMERGENCY", "", "DIGI (GREEN STAR)", "BANK OR ATM (GREEN BOX)",
+	"POWER PLANT", "I=IGATE R=RX T=1HOPTX 2=2HOPTX", "CRASH (& INCIDENT SITES)", "CLOUDY",
+	"FIRENET MEO, MODIS EARTH OBS.", "SNOW", "CHURCH", "GIRL SCOUTS",
+	"HOUSE (H=HF) (O = OP PRESENT)", "AMBIGUOUS (BIG QUESTION MARK)", "WAYPOINT DESTINATION (NOTE 1)", "CIRCLE (E/I/W= IRLP/ECHOLINK/WIRES)",
+	"", "", "", "",
+	"", "", "", "802.11 OR OTHER NETWORK NODE",
+	"GAS STATION (BLUE PUMP)", "HAIL", "PARK/PICNIC AREA", "ADVISORY (ONE WX FLAG)",
+	"APRSTT TOUCHTONE (DTMF USERS)", "CARS & VEHICLES", "INFORMATION KIOSK (BLUE BOX WITH ?)", "HURRICANE/TROPICAL STORM",
+	"BOX: DTMF, RFID, XO", "BLOWING SNOW", "COAST GUARD", "DRIZZLE",
+	"SMOKE (& OTHER VIS CODES)", "FREEZING RAIN", "SNOW SHOWER", "HAZE",
+	"RAIN SHOWER", "LIGHTNING", "KENWOOD HT (W)", "LIGHTHOUSE",
+	"MARS (A=ARMY, N=NAVY, F=AF)", "NAVIGATION BUOY", "ROCKET", "PARKING",
+	"EARTHQUAKE", "RESTAURANT", "SATELLITE", "THUNDERSTORM",
+	"SUNNY", "VORTAC NAV AID", "NWS SITE", "PHARMACY RX",
+	"RADIOS AND DEVICES", "", "WALL CLOUD", "",
+	"", "AIRCRAFT (SHOWS HEADING)", "WX STATION WITH DIGI (GREEN)", "RAIN",
+	"ARRL, ARES, WINLINK, DSTAR, LORA, ETC", "BLOWING DUST/SAND", "CD TRIANGLE RACES/SATERN/ETC", "DX SPOT (FROM CALLSIGN PREFIX)",
+	"SLEET", "FUNNEL CLOUD", "GALE FLAGS", "STORE OR HAMFEST",
+	"BOX OR POINTS OF INTEREST", "WORK ZONE (STEAM SHOVEL)", "SPECIAL VEHICLE SUV, ATV, 4X4", "AREA SYMBOLS (BOX, CIRCLE, ETC)",
+	"VALUE SIGN (3 DIGIT DISPLAY)", "TRIANGLE", "SMALL CIRCLE", "PARTLY CLOUDY",
+	"", "RESTROOMS", "SHIP/BOAT (TOP VIEW)", "TORNADO",
+	"TRUCK", "VAN", "FLOODING (AVALANCHES/SLIDES)", "WRECK OR OBSTRUCTION",
+	"SKYWARN", "OVERLAYED SHELTER", "FOG", "",
+	"", "",
+};
+
+/* Symbol name for a table identifier and code. Returns "" when the table has
+ * no name for that code; *overlay is the APRS overlay character (0 if none).
+ * Table '/' is Primary; '\\' is Alternate; 0-9/A-Z are Alternate with that
+ * overlay (uncompressed positions); a-j are Alternate with digit 0-9 overlay
+ * (compressed positions only). */
+const char *APRS_SymbolName(char table, char code, char *overlay)
+{
+	unsigned char c = (unsigned char)code;
+	const char *name = "";
+
+	if (overlay)
+		*overlay = 0;
+	if (c < 0x21u || c > 0x7eu)
+		return name;
+	if (table == '/')
+		name = SYM_PRIMARY[c - 0x21u];
+	else if (table == '\\')
+		name = SYM_ALT[c - 0x21u];
+	else if ((table >= '0' && table <= '9') || (table >= 'A' && table <= 'Z')) {
+		name = SYM_ALT[c - 0x21u];
+		if (overlay)
+			*overlay = table;
+	} else if (table >= 'a' && table <= 'j') {
+		name = SYM_ALT[c - 0x21u];
+		if (overlay)
+			*overlay = (char)('0' + table - 'a');
+	}
+	return name;
+}
+
 const char *APRS_IconName(uint8_t i)
 {
 	return APRSCONF_ICONS[i % APRS_ICONS].name;
@@ -51,34 +138,61 @@ static char *angle_text(char *b, int32_t v, unsigned deg_digits, char pos, char 
 char *APRS_LatText(char *b, int32_t lat) { return angle_text(b, lat, 2, 'N', 'S'); }
 char *APRS_LonText(char *b, int32_t lon) { return angle_text(b, lon, 3, 'E', 'W'); }
 
-unsigned APRS_PositionInfo(const AprsConf_t *c, char *out, unsigned max)
+static unsigned position_info(const AprsConf_t *c, const char *prefix, char table, char code,
+                              char *out, unsigned max)
 {
 	char *o = out;
 	const char *cm = APRS_COMMENT;
+	unsigned plen = 0;
 
-	if (max < 21u + sizeof APRS_COMMENT)
+	if (prefix)
+		while (prefix[plen])
+			plen++;
+	if (max < 21u + plen + sizeof APRS_COMMENT)
 		return 0;
 	*o++ = '=';                           /* position, no time, takes messages */
 	o = APRS_LatText(o, c->lat);
-	*o++ = APRSCONF_ICONS[c->icon % APRS_ICONS].table;
+	*o++ = table;
 	o = APRS_LonText(o, c->lon);
-	*o++ = APRSCONF_ICONS[c->icon % APRS_ICONS].code;
+	*o++ = code;
+	if (prefix)
+		while (*prefix)
+			*o++ = *prefix++;
 	while (*cm)
 		*o++ = *cm++;
 	*o = 0;
 	return (unsigned)(o - out);
 }
 
-unsigned APRS_BuildBeacon(const AprsConf_t *c, uint8_t *frame, unsigned max)
+unsigned APRS_PositionInfo(const AprsConf_t *c, char *out, unsigned max)
+{
+	return position_info(c, 0, APRSCONF_ICONS[c->icon % APRS_ICONS].table,
+	                     APRSCONF_ICONS[c->icon % APRS_ICONS].code, out, max);
+}
+
+unsigned APRS_BuildBeaconAlert(const AprsConf_t *c, const char *prefix, bool emergency, uint8_t *frame, unsigned max)
 {
 	char info[64], src[10];
+	char table = APRSCONF_ICONS[c->icon % APRS_ICONS].table;
+	char code = APRSCONF_ICONS[c->icon % APRS_ICONS].code;
 	unsigned n;
 
 	if (!c->call[0])
 		return 0;
-	n = APRS_PositionInfo(c, info, sizeof info);
+	if (emergency) {                      /* Alternate table, Emergency symbol (APRS Symbol Reference) */
+		table = '\\';
+		code = '!';
+	}
+	n = position_info(c, prefix, table, code, info, sizeof info);
+	if (!n)
+		return 0;
 	APRS_CallText(src, c);
 	return AX25_BuildUi(frame, max, APRS_TOCALL, src, APRS_PATH, (const uint8_t *)info, n);
+}
+
+unsigned APRS_BuildBeacon(const AprsConf_t *c, uint8_t *frame, unsigned max)
+{
+	return APRS_BuildBeaconAlert(c, 0, false, frame, max);
 }
 
 unsigned APRS_BuildMessage(const AprsConf_t *c, const char *to, const char *text, const char *seq, uint8_t *frame, unsigned max)

@@ -1,0 +1,42 @@
+# APRS pending message and BLE gating
+
+Fork branch `aprs-dev` of `elpiters666/UV-5R-Mini-Apps` (upstream `MegaTheLEGEND/UV-5R-Mini-Apps`), app `aprs/` (APRS 1.25).
+Delivery: work and documentation on the fork; no upstream PR. Test runner: host `gcc` checks against the firmware
+checkout (`/tmp/opencode/open-uv5r`) and the site's Node/WebAssembly app build (`tests/userbuild.mjs`), plus radio
+bench tests with HackRF and the serial monitor.
+
+## Specs
+
+- **S1**: "implementa ese guardado de mensaje pendiente de la app" — an APRS message received while the app runs as
+  `MODULATION = APRS` must be visible when the app is opened, instead of disappearing when shared app RAM is cleared.
+- **S2**: "Tambien verifica que cuando estas trabajando con la radio, recibiendo o emitiendo, el BLE quede bloqueado
+  para no molestar en la performance de la recepcion o emision de radio, cuadno termina la portadora, esperar unos
+  segundos y si esta activa ahi volver a esperar o emitir por BLE." — the APRS BLE GPS link is stopped while the
+  radio transmits or receives a carrier/frame and stays off for a quiet guard time after the carrier ends; any new
+  carrier/transmission restarts the wait before BLE is used again.
+- **S3**: "Actualiza el repo propio con todo esto asi leo todo lo que documentaste en el github mio" — update the
+  fork's English documentation (APRS page, Android setup and app notes), manifest/news and commit on `aprs-dev`;
+  publish only to the user's fork for reading, never upstream or a PR.
+- **S5**: "Pone un PR en el firmware con todo el detalle de justificacion" — firmware PR for the reply-ACK `{MM}AA` parser/ACK fix, with tests and rationale (PR #266 on MegaTheLEGEND/Open-UV5R-Mini).
+- **S6**: "si no hay seteo de posicion o bien no se alimenta por BLE automaticamente, no permitir el envio de ubicacion en '0'" — refuse beacons when effective position is unset/0,0 (`NO POSITION SET`).
+- **S7**: "implementa los reintentos, tal cual la documentacion" — repeat numbered user messages until ACK/REJ or timeout using the documented de-facto schedule; show delivery state/failed.
+- **S8**: "No implementes los simbolos graficos (definilos por palabras y escribilo con el codigo correspondiente, segun documentacion)" — no bitmaps; map the 188 APRS symbol codes/overlays to the documented word names and show them in the station detail.
+- **S9**: "Me interesa que el usuario pueda mandar un mensaje de alerta o emergencia, como se implementa en la documentacion" — `ALERT` setting OFF/ALERT/EMERGENCY; beacon comment begins `!ALERT!`/`!EMERGENCY!`, EMERGENCY uses `\!` symbol (APRS emergency-code convention).
+- **S10**: "Recorda subir todo al repo de mi usuario de github!!!!" — commit and push `aprs-dev` to `elpiters666/UV-5R-Mini-Apps`; firmware branch pushed and PR opened.
+- **S4 (privacy)**: keep test coordinates, device addresses, raw captures and personal data out of the repository
+  and commits; the Android macro keeps the `AA:BB:CC:DD:EE:FF` placeholder.
+
+## Tasks
+
+- T1 (S1) pending-message bridge between background mode and foreground app; validate on radio — inline.
+- T2 (S2) BLE activity gate around APRS receive/transmit with quiet guard; verify on radio — inline.
+- T3 (S3, S4) docs, manifest/version, ODD log, commit and push to the fork — inline.
+- T4 (S5) firmware parser/ACK fix, tests, fork branch and PR — done (PR #266).
+- T5 (S6-S9) position guard, retries, alert/emergency and symbol word table — inline.
+- T6 (S10) build/verify and push all app changes to the fork — inline.
+
+## Log
+
+- L1 (2026-12-27, user): "implementa ese guardado de mensaje pendiente de la app. Tambien verifica que cuando estas trabajando con la radio, recibiendo o emitiendo, el BLE quede bloqueado para no molestar en la performance de la recepcion o emision de radio, cuadno termina la portadora, esperar unos segundos y si esta activa ahi volver a esperar o emitir por BLE. Actualiza el repo propio con todo esto asi leo todo lo que documentaste en el github mio"
+- L2 (2026-12-28, user): "2. Pone un PR en el firmware con todo el detalle de justificacion. 3. si no hay seteo de posicion o bien no se alimenta por BLE automaticamente, no permitir el envio de ubicacion en "0". 4. implementa los reintentos, tal cual la documentacion. No implementes los simbolos graficos (definilos por palabras y escribilo con el codigo correspondiente, segun documentacion). Me interesa que el usuario pueda mandar un mensaje de alerta o emergencia, como se implementa en la documentacion. Recorda subir todo al repo de mi usuario de github!!!!"
+- Evidence: firmware `tests/aprs_host.py` passes (reply-ack now keeps `AB}07`, ack keeps `MM` prefix); app module builds at version 1.25, size 23,244 bytes (6 shelf sectors, under the 48 KB big slot); `APRS_BuildBeaconAlert` emits `!EMERGENCY!`/`!ALERT!` comments and `\!` for emergency; 188 symbol names map to words; pending message restored/auto-opened on radio earlier.
