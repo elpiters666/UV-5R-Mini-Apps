@@ -1,7 +1,7 @@
 # APRS app
 
 This page documents the APRS app for Open-UV5R-Mini (module `APRS`, id `6`),
-the current version **1.35** and the historical changes that lead to it. It
+the current version **1.36** and the historical changes that lead to it. It
 covers receive/background operation, individual messages and ACKs, the bounded
 inbox (general bulletins, announcements, configured group bulletins and
 alerts/emergencies), settings, BLE GPS, APRS format conformance, the HackRF
@@ -9,7 +9,7 @@ bench and tests.
 
 ## Contents
 
-- [Current status (APRS 1.35)](#current-status-aprs-135)
+- [Current status (APRS 1.36)](#current-status-aprs-136)
 - [Version history](#version-history)
 - [Settings and keys](#settings-and-keys)
 - [Receive path](#receive-path)
@@ -29,12 +29,14 @@ bench and tests.
 - [Firmware PRs and verification](#firmware-prs-and-verification)
 - [Privacy and placeholders](#privacy-and-placeholders)
 
-## Current status (APRS 1.35)
+## Current status (APRS 1.36)
 
-Latest app build: **28,812 bytes**, module version `0x123` (1.35), installed
+Latest app build: **29,336 bytes**, module version `0x124` (1.36), installed
 on a UV-5R Mini with firmware **v1.0.28**. Host parser tests pass; rapid
 settings navigation with 15 `DOWN` key injections registered all 15 steps and
-the screen settled correctly.
+the screen settled correctly. The 1.36 fast text renderer draws a whole line in
+one LCD window (one `ST7735S_SetWindow`/`ST7735S_End` per line) using a
+const 5x7 font in flash (about 320 bytes, no extra RAM).
 
 What works in the current version:
 
@@ -70,13 +72,14 @@ What works in the current version:
 - BLE GPS updates (`$GPS,lat,lon` or NMEA) with quiet gating, position guard on
   beacons, WIDE FM/FM setup at start, and the alert/emergency beacon keys with
   confirmation.
-- **Key responsiveness (1.34–1.35)**: the screen redraw is split into small
-  pieces (one row or line per APRS tick; a full clear is now 2 bands, then the
+- **Key responsiveness (1.34–1.36)**: the screen redraw is split into small
+  pieces (one row or line per APRS tick; a full clear is 2 bands, then the
   title, then rows); list/message/settings selection and text edits redraw only
   the changed rows (targeted step mask), with a full content redraw fallback
-  when keys arrive faster than the redraw. The foreground state/flash save waits
-  for 300 ms without keys and no active drawing; the background scratch record
-  keeps its checksum.
+  when keys arrive faster than the redraw. 1.36 adds a full-line text renderer
+  (one LCD window per line instead of one per character) with a const 5x7 font
+  in flash (no extra RAM). The foreground state/flash save waits for 1 s without
+  keys and no active drawing; the background scratch record keeps its checksum.
 
 ## Version history
 
@@ -86,7 +89,8 @@ documented as working in this README.
 
 | Version | State | Main changes | Evidence |
 |---|---|---|---|
-| **1.35** | **Current** | Incremental row/line redraw for list/message/settings selection and text edits (with full content fallback when keys outpace the redraw), 2-band full clear; keeps the 1.34 deferred flash save | Host tests + radio key-navigation bench |
+| **1.36** | **Current** | Fast full-line text renderer (one LCD window per line, const 5x7 font in flash, no extra RAM); 1 s idle before foreground flash save | Host tests + radio screen/bench |
+| 1.35 | Superseded | Incremental row/line redraw for list/message/settings selection and text edits (with full content fallback when keys outpace the redraw), 2-band full clear; keeps the 1.34 deferred flash save | Host tests + radio key-navigation bench |
 | 1.34 | Superseded | Chunked screen redraw (one row/line per tick; full clear spread over 8 bands plus title) and foreground flash save deferred until 300 ms without keys and while drawing; background scratch checksum preserved | Host tests + radio key-navigation bench |
 | 1.33 | Superseded | Configured group-bulletin entries show the configured group name (`BRIG1`, `BMMD1`) in the inbox, read header and notification; old `GBLNn` labels migrate cleanly on load | Host tests + radio bench |
 | 1.32 | Superseded | Group bulletins labelled with the configured group name instead of `GBLNn`; old `GBLNn` entries migrated on load | Radio bench |
@@ -345,7 +349,7 @@ When the app runs in the foreground it saves that record as one key
 (`STATE_KEY`) in the app's own external-flash sector record; background mode
 only updates scratch and the foreground tick flushes it (the storage API keeps
 its no-background-write rule). The foreground CRC is computed once at flush
-time (not on every state touch) and 1.34 waits until 300 ms without keys and no
+time (not on every state touch) and 1.36 waits until 1 s without keys and no
 active screen drawing before starting a flash save, so the erase/program does
 not swallow key presses. On opening the app, a valid scratch record is newest
 and is flushed to flash; otherwise the flash record is restored and the newest
@@ -446,6 +450,7 @@ bench after the stop instruction):
 
 | Version | Test | Result |
 |---|---|---|
+| 1.36 | Fast line renderer | Build 29,336 bytes ver 0x124 (crc 558488A1) installed; host tests pass; screen renders through the fast 5x7 line renderer (verified by LCD capture); rapid settings navigation settles correctly |
 | 1.35 | Key latency / row redraw | Build 28,812 bytes ver 0x123 (crc 98FD47D5) installed; host tests pass; rapid 15 `DOWN` key injections registered all 15 settings rows and the final screen settled without stale rows |
 | 1.34 | Key responsiveness build | Build 28,132 bytes ver 0x122 (crc 78E4D646) installed; host tests pass; 15 `DOWN` key injections at 160 ms intervals all registered in APRS settings and the screen settled correctly |
 | 1.33 | Group-bulletin labels | `P2DEMO-2>...::BLN9BRIG1:...` and `P2DEMO-3>...::BLN3BMMD1:...` entered the inbox/read header as `P2DEMO-2 BRIG1` / `P2DEMO-3 BMMD1`; old `GBLNn` entries migrated to the configured group names without leftover bytes |
