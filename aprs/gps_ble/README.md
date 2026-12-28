@@ -32,9 +32,10 @@ back when the app closes.
 
 Receive uses the BK4819 FSK modem as a 2400 samples/s sampler, the same way TNC BLE does: it syncs on the two
 flags at 2 samples a bit (`FSKRX_SetSync(0xFFFC, 0xFFFC)`), decodes both sample streams itself (NRZI, flags, bit
-stuffing, FCS) and drains the FIFO every tick (up to 8 reads) so a full FIFO does not overflow; while the decoder
-recently saw flags (`SYSTEM_Ms() - s_flagms < 1500`) a full screen redraw (~80 ms) is postponed, as RNS TNC does, so
-the FIFO does not overflow mid-frame. The FSK receive path is experimental on this radio.
+stuffing, FCS) and drains the FIFO every tick (up to 8 polls, each reading one full 4-word batch) so it does not
+overflow; while the decoder recently saw flags (`SYSTEM_Ms() - s_flagms < 1500`) or a carrier is on, a full screen
+redraw (~80 ms) is postponed, as RNS TNC does, so the FIFO does not overflow mid-frame. After a valid frame the
+receiver is re-armed immediately. The FSK receive path is experimental on this radio.
 
 ## Radio side
 

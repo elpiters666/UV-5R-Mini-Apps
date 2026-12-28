@@ -152,6 +152,7 @@ static uint8_t    s_os;                 /* 1: the app's own decoder is on (Bell 
 static uint8_t    s_dxph;
 static uint16_t   s_dxlast;
 static uint32_t   s_dxms, s_flagms;
+static bool       s_rearm;              /* a frame was decoded: arm the receiver again for the next packet */
 #if DEBUGGING
 static uint16_t  *s_dbg;
 static uint16_t   s_dbg_n;
@@ -1323,11 +1324,11 @@ static void dx_reset(void)
 	if (!s_dx) {
 		uint32_t len = 0;
 		uint8_t *m = SCRATCH_Get(&len);
-		if (!m || len < 4u * sizeof(Dx_t))
+		if (!m || len < 2u * sizeof(Dx_t))
 			return;
 		s_dx = (Dx_t *)m;
 	}
-	for (unsigned k = 0; k < 4u; k++) {
+	for (unsigned k = 0; k < 2u; k++) {
 		s_dx[k].ones = 0;
 		s_dx[k].ok = 0;
 		s_dx[k].nb = 0;
@@ -1364,6 +1365,7 @@ static void dx_frame(Dx_t *x, unsigned nbytes)
 	s_dxlast = f;
 	s_dxms = now;
 	heard(x->buf, nbytes - 2u);
+	s_rearm = true;
 }
 
 static void dx_bit(Dx_t *x, uint8_t bit)
@@ -1464,7 +1466,7 @@ static void win_tick(void)
 		return;
 	s_wstart = now;
 	s_quiet = now;
-	rx_start();
+	FSKRX_Start(s_mode ? 1u : 0u);       /* rx_patch follows on this tick, as RNS TNC does */
 }
 
 /* feed the app's decoder with the words the chip took since the last tick */
@@ -1508,6 +1510,14 @@ static void raw_stream(void)
 #endif
 			dx_word(w[i]);
 		}
+}
+
+static void rx_rearm(void)
+{
+	if (!s_rearm)
+		return;
+	s_rearm = false;
+	rx_start();                           /* ready for the next packet at once, not after the 5 s window */
 }
 
 /* The acknowledgement and the timed beacon, both only when nobody else is on the channel. beacon: it may go now (the app:
@@ -1597,11 +1607,12 @@ static void vm_tick(bool run)
 	}
 	gps_poll();
 	if (s_os) {
-		for (unsigned k = 0; k < 8u; k++)   /* drain the FIFO: FULL is level-set while it stays above the level */
+		for (unsigned k = 0; k < 8u; k++)
 			(void)FSKRX_Poll(&f);
 		win_tick();
 		rx_patch();
 		raw_stream();
+		rx_rearm();
 	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 	timers(true);
@@ -2171,11 +2182,12 @@ static AppsResult_t tick(bool full)
 
 	gps_poll();
 	if (s_os) {                         /* Bell 202: the app's own decoder reads the samples */
-		for (unsigned k = 0; k < 8u; k++)   /* drain the FIFO: FULL is level-set while it stays above the level */
+		for (unsigned k = 0; k < 8u; k++)
 			(void)FSKRX_Poll(&f);
 		win_tick();
 		rx_patch();
 		raw_stream();
+		rx_rearm();
 	} else if ((n = FSKRX_Poll(&f)) != 0)
 		heard(f, n);
 #if DEBUGGING
@@ -2197,7 +2209,7 @@ static AppsResult_t tick(bool full)
 			s_redraw = true;
 	}
 	timers(s_view == V_LIST);
-	if ((full || s_redraw || s_drawn != s_view) && !(s_os && SYSTEM_Ms() - s_flagms < 1500u)) {
+	if ((full || s_redraw || s_drawn != s_view) && !(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
 		/* no full redraw (~80 ms) while a transmission is being decoded: the FSK FIFO would overflow (as RNS TNC) */
 		draw(full || (s_drawn != s_view && s_view <= V_DETAIL) || (s_drawn >= V_SET) != (s_view >= V_SET) || (s_drawn >= V_MSG) != (s_view >= V_MSG));   /* the title */
 		s_drawn = s_view;
