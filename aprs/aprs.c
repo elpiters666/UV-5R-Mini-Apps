@@ -185,6 +185,8 @@ static bool       s_redraw;
 static uint8_t    s_drawn = 0xFF;        /* the view drawn last: another one needs the whole screen */
 static uint8_t    s_draw_step, s_draw_view;
 static bool       s_draw_active, s_draw_full;
+static uint16_t   s_step_mask;           /* targeted content steps to redraw (bit = view step) */
+static uint8_t    s_step_view;
 static char       s_say[22];
 static uint16_t   s_say_ms, s_stat_ms;
 static uint32_t   s_beacon_ms;           /* until the next timed beacon */
@@ -1397,16 +1399,20 @@ static const char *const SET_LABEL[S_N] = { "FREQ", "REGION", "CALL", "SSID", "I
                                              "LISTEN GROUP 1:", "LISTEN GROUP 2:" };
 static uint8_t s_set_top;
 
+static void set_top_update(void)
+{
+	if (s_row < s_set_top)
+		s_set_top = s_row;
+	else if (s_row >= (unsigned)s_set_top + SET_ROWS)
+		s_set_top = (uint8_t)(s_row - SET_ROWS + 1u);
+}
+
 static void draw_set_step(unsigned step)
 {
 	if (step == 0 && !s_draw_full)
 		title();                         /* the frequency in the title follows FREQ/REGION edits */
-	if (step == 0) {
-		if (s_row < s_set_top)
-			s_set_top = s_row;
-		else if (s_row >= (unsigned)s_set_top + SET_ROWS)
-			s_set_top = (uint8_t)(s_row - SET_ROWS + 1u);
-	}
+	if (step == 0)
+		set_top_update();
 	if (step < SET_ROWS) {
 		unsigned r = (unsigned)s_set_top + step;
 		char b[24], *o;
@@ -1462,9 +1468,38 @@ static void draw_confirm_step(unsigned step)
 
 static bool draw_confirm_step_done(unsigned step) { return step >= 5u; }
 
-/* Cooperative screen drawing: one small piece per APRS tick (8 clear bands when a full clear is needed,
+/* Cooperative screen drawing: one small piece per APRS tick (2 clear bands when a full clear is needed,
  * then the title, then one row/line per tick), so the main loop keeps polling the keypad and debouncing keys. */
-#define DRAW_CLEAR_BANDS 8u
+#define DRAW_CLEAR_BANDS 2u
+
+static void draw_content_step(uint8_t view, unsigned step)
+{
+	switch (view) {
+	case V_LIST:    draw_list_step(step); break;
+	case V_DETAIL:  draw_detail_step(step); break;
+	case V_MSG:
+	case V_TYPE:    draw_msg_step(step); break;
+	case V_READ:    draw_read_step(step); break;
+	case V_CONFIRM: draw_confirm_step(step); break;
+	default:        draw_set_step(step); break;
+	}
+}
+
+static void redraw_steps(uint16_t mask)
+{
+	if (!mask)
+		return;
+	if (s_draw_active || s_drawn != s_view || s_step_mask) {
+		s_step_mask = 0;               /* a newer key arrived before the previous rows finished: full content redraw */
+		s_redraw = true;
+		return;
+	}
+	if (s_step_view != s_view)
+		s_step_mask = 0;
+	s_step_view = s_view;
+	s_step_mask |= mask;
+	s_redraw = false;
+}
 
 static bool draw_step(void)
 {
@@ -2975,6 +3010,7 @@ static void enter(void)
 	s_drawn = 0xFF;
 	s_draw_active = false;
 	s_draw_step = 0;
+	s_step_mask = 0;
 	s_set_top = 0;
 	if (unread()) {                      /* a message taken in the background: show it at once */
 		unsigned i = 0;
@@ -3015,11 +3051,20 @@ static AppsResult_t key(KEY_Code_t k)
 	s_key_ms = gAppsUptimeMs;
 	if (s_view == V_EDIT) {
 		edit_key(k);
+		if (s_view == V_EDIT) {
+			unsigned st = (unsigned)s_row >= s_set_top ? (unsigned)s_row - s_set_top : 0u;
+			if (st < SET_ROWS)
+				redraw_steps((uint16_t)(1u << st));
+		} else
+			s_redraw = true;
 		return APPS_STAY;
 	}
 	if (s_view == V_TYPE) {
 		type_key(k);
-		s_redraw = true;
+		if (s_view == V_TYPE && s_mrow < 2u)
+			redraw_steps((uint16_t)((1u << (s_mrow + 1u)) | (1u << 9)));
+		else
+			s_redraw = true;
 		return APPS_STAY;
 	}
 	if (s_view == V_CONFIRM) {
@@ -3068,12 +3113,30 @@ static AppsResult_t key(KEY_Code_t k)
 	}
 	if (s_view == V_MSG) {
 		unsigned rows = 3u + s_in_n;
+		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN) {
+			unsigned old_mrow = s_mrow, old_top = s_msg_top;
+			uint16_t mask = 0;
+
+			s_mrow = (uint8_t)((s_mrow + rows + (k == KEY_ACT_UP ? rows - 1u : 1u)) % rows);
+			msg_top_update();
+			if (old_mrow < 3u)
+				mask |= (uint16_t)(1u << (old_mrow + 1u));
+			if (s_mrow < 3u)
+				mask |= (uint16_t)(1u << (s_mrow + 1u));
+			if (old_top != s_msg_top) {
+				mask |= (uint16_t)(((1u << 5) | (1u << 6) | (1u << 7) | (1u << 8)));
+			} else {
+				if (old_mrow >= 3u && old_mrow - 3u - old_top < 4u)
+					mask |= (uint16_t)(1u << (5u + old_mrow - 3u - old_top));
+				if (s_mrow >= 3u && s_mrow - 3u - s_msg_top < 4u)
+					mask |= (uint16_t)(1u << (5u + s_mrow - 3u - s_msg_top));
+			}
+			mask |= (uint16_t)(1u << 9);
+			redraw_steps(mask);
+			return APPS_STAY;
+		}
 		if (k == KEY_ACT_EXIT)
 			s_view = V_LIST;
-		else if (k == KEY_ACT_UP)
-			s_mrow = (uint8_t)((s_mrow + rows - 1u) % rows);
-		else if (k == KEY_ACT_DOWN)
-			s_mrow = (uint8_t)((s_mrow + 1u) % rows);
 		else if (k == KEY_STAR && s_mrow >= 3u && s_mrow - 3u < s_in_n)
 			inbox_delete((unsigned)(s_mrow - 3u));
 		else if (k == KEY_ACT_MENU) {
@@ -3088,6 +3151,23 @@ static AppsResult_t key(KEY_Code_t k)
 		return APPS_STAY;
 	}
 	if (s_view == V_SET) {
+		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN) {
+			unsigned old_row = s_row, old_top = s_set_top;
+			uint16_t mask = (uint16_t)(1u << SET_ROWS);
+
+			s_row = (uint8_t)((s_row + S_N + (k == KEY_ACT_UP ? S_N - 1u : 1u)) % S_N);
+			set_top_update();
+			if (old_top != s_set_top) {
+				mask |= (uint16_t)((1u << SET_ROWS) - 1u);
+			} else {
+				if (old_row >= old_top && old_row - old_top < SET_ROWS)
+					mask |= (uint16_t)(1u << (old_row - old_top));
+				if (s_row >= s_set_top && s_row - s_set_top < SET_ROWS)
+					mask |= (uint16_t)(1u << (s_row - s_set_top));
+			}
+			redraw_steps(mask);
+			return APPS_STAY;
+		}
 		if (k == KEY_ACT_EXIT) {
 			uint8_t p[APRS_PACK_LEN];
 			APRS_Pack(&s_c, p);
@@ -3100,11 +3180,7 @@ static AppsResult_t key(KEY_Code_t k)
 				RADIO_Apply();
 				rx_start();
 			}
-		} else if (k == KEY_ACT_UP)
-			s_row = (uint8_t)((s_row + S_N - 1u) % S_N);
-		else if (k == KEY_ACT_DOWN)
-			s_row = (uint8_t)((s_row + 1u) % S_N);
-		else if (k == KEY_ACT_MENU)
+		} else if (k == KEY_ACT_MENU)
 			edit_start();
 		s_redraw = true;
 		return APPS_STAY;
@@ -3126,11 +3202,22 @@ static AppsResult_t key(KEY_Code_t k)
 	}
 	if (k == KEY_ACT_EXIT)
 		return APPS_EXIT;
-	if (k == KEY_ACT_UP && s_sel)
-		s_sel--;
-	else if (k == KEY_ACT_DOWN && s_sel + 1u < s_n)
-		s_sel++;
-	else if (k == KEY_ACT_MENU && s_n)
+	if ((k == KEY_ACT_UP && s_sel) || (k == KEY_ACT_DOWN && s_sel + 1u < s_n)) {
+		unsigned old_sel = s_sel;
+		uint16_t mask = 0;
+
+		if (k == KEY_ACT_UP)
+			s_sel--;
+		else
+			s_sel++;
+		if (old_sel < s_n)
+			mask |= (uint16_t)(1u << (1u + old_sel));
+		if (s_sel < s_n)
+			mask |= (uint16_t)(1u << (1u + s_sel));
+		redraw_steps(mask);
+		return APPS_STAY;
+	}
+	if (k == KEY_ACT_MENU && s_n)
 		s_view = V_DETAIL;
 	else if (k == KEY_STAR) {
 		s_view = V_SET;
@@ -3198,8 +3285,18 @@ static AppsResult_t tick(bool full)
 	}
 	timers(s_view == V_LIST);
 	if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
-		/* Draw one small piece per tick; pause while a transmission is decoded so the FSK FIFO does not overflow. */
-		if (s_draw_active || full || s_redraw || s_drawn != s_view) {
+		/* A full redraw or a view change cancels pending targeted steps. */
+		if (s_step_mask && (s_step_view != s_view || s_redraw || full))
+			s_step_mask = 0;
+		/* Draw targeted rows first (one step per tick), then the cooperative full draw. */
+		if (s_step_mask && !s_draw_active) {
+			for (unsigned bit = 0; bit < 16u; bit++)
+				if (s_step_mask & (1u << bit)) {
+					s_step_mask &= (uint16_t)~(1u << bit);
+					draw_content_step(s_step_view, bit);
+					break;
+				}
+		} else if (s_draw_active || full || s_redraw || s_drawn != s_view) {
 			bool need_full = full || (s_draw_active && s_draw_full) ||
 			                 (s_drawn != s_view && s_view <= V_DETAIL) ||
 			                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
