@@ -197,7 +197,7 @@ Verified so far:
   `ble_bridge.py` connected. Host→radio: `tnc_probe.py --port
   socket://127.0.0.1:5005` set the parameters and sent a 24 B frame; the
   app showed `IN 1`, `TX 1`, `WFAIL 0`, the host got `READY`, and a HackRF
-  capture decoded the frame (`CQ > N0CALL-1`, info `BLE TEST`, FCS `0x1741`).
+  capture decoded the frame (`CQ > N0CALL-1`, info `TEST FRAME`, FCS `0x1741`).
   Radio→host: a 38 B Bell 202 frame from the HackRF was delivered over BLE as
   complete KISS frames. Full 224 B frames over BLE: host→radio sent a
   worst-case 224 B payload (escaped 451 B) and a HackRF capture decoded the

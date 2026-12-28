@@ -8,13 +8,13 @@ Requires `numpy`, `scipy` and `hackrf_transfer` in `PATH`.
 
 ```sh
 # status packet on 144.390 MHz
-python3 aprs_hackrf.py tx N0CALL 1 APRS 0 WIDE1-1,WIDE2-1 ">BENCH STATUS"
+python3 aprs_hackrf.py tx N0CALL 2 APRS 0 WIDE1-1,WIDE2-1 ">BENCH STATUS"
 
 # APRS message to a radio (9-character addressee field, message number {1)
-python3 aprs_hackrf.py msg N0CALL 1 N0CALL-1 "HELLO BENCH" --seq 1
+python3 aprs_hackrf.py msg N0CALL 2 N0CALL-1 "HELLO BENCH" --seq 1
 
 # acknowledge the radio's message number 01
-python3 aprs_hackrf.py ack N0CALL 2 N0CALL-1 01
+python3 aprs_hackrf.py ack N0CALL 3 N0CALL-1 01
 
 # receive and decode APRS frames for 2 seconds
 python3 aprs_hackrf.py rx 2.0

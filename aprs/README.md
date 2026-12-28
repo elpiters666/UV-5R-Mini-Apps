@@ -6,8 +6,8 @@ retries, alert/emergency, pending messages, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
 the Android background GPS configuration.
 
-> Test callsigns in this document (`N0CALL-1`, `N0CALL-2`, `N0CALL-3`, `N0CALL-1`)
-> are invented for bench testing. Test coordinates, device addresses and raw
+> Callsigns in this document (`N0CALL-1`, `N0CALL-2`, `N0CALL-3`, `N0CALL-4`,
+> `N0CALL-5`) are generic placeholders; no real station is identified. Test coordinates, device addresses and raw
 > captures are not committed to the repository.
 
 ## Receive path (APRS 1.12 → 1.24)
@@ -47,10 +47,10 @@ Verified in the tests:
 
 | Test | Result |
 |---|---|
-| HackRF TX → radio foreground | Status (`>...`), position (`!DDMM.mmN/DDDMM.mmW-` style) and message frames received; list showed `N0CALL-1`, `N0CALL-2`, POS distances and message view. |
-| HackRF TX message → radio → radio auto-ACK → HackRF RX | Message received (`HELLO BENCH`); ACK decoded: `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-1   :ack1`. |
+| HackRF TX → radio foreground | Status (`>...`), position (`!DDMM.mmN/DDDMM.mmW-` style) and message frames received; list showed `N0CALL-2`, `N0CALL-3`, POS distances and message view. |
+| HackRF TX message → radio → radio auto-ACK → HackRF RX | Message received (`HELLO BENCH`); ACK decoded: `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-2   :ack1`. |
 | Radio sent message → HackRF RX → HackRF ACK → radio | Radio transmitted `...:TEST{01`; HackRF decoded it and sent `:N0CALL-1 :ack01`; radio showed `IT WAS RECEIVED` / `MESSAGE RECEIVED`. |
-| APRS 1.24 background mode | Main screen in VFO at 144.390 with `APRS W L`; message from `N0CALL-2` showed note `MSG FROM N0CALL-2` and the radio's auto-ACK was decoded by HackRF; status from `N0CALL-3` showed `N0CALL-3 STATUS` on the main screen bottom line. |
+| APRS 1.24 background mode | Main screen in VFO at 144.390 with `APRS W L`; message from `N0CALL-3` showed note `MSG FROM N0CALL-3` and the radio's auto-ACK was decoded by HackRF; status from `N0CALL-4` showed `N0CALL-4 STATUS` on the main screen bottom line. |
 | APRS 1.25 background mode, BLE ON | Message from `N0CALL-5` was kept across the background-to-app hand-over: the APRS app opened directly on `TEST MESSAGE` with its age; BLE quiet gating left the background receiver working. |
 
 Bench parameters that worked: 144.390 MHz, 2.4 MS/s HackRF sample rate, TX
