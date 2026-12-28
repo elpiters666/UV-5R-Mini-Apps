@@ -227,6 +227,52 @@ against a clean firmware checkout and checks the general bulletin/announcement,
 group bulletin classification, that a bare group addressee remains an ordinary
 message, the reply-ACK number and alert/emergency marker classification.
 
+### Bulletin, announcement and group-bulletin examples and screens
+
+The captures below are 3x nearest-neighbour copies of the radio's 128x128 LCD
+content from the bench tests with fictitious Papua New Guinea `P2DEMO` stations
+and English text; the top bar is cropped and the configured radio call sign,
+coordinates and any sensitive data are not shown.
+
+| What | Received information field / TNC2 | Inbox label |
+|---|---|---|
+| Group bulletin, `BRIG1` = `LISTEN GROUP 1:` | `P2DEMO-4>APZUV5,WIDE1-1,WIDE2-1::BLN5BRIG1:FICTIONAL GROUP BULLETIN` | `P2DEMO-4 BRIG1 ...` (no ACK) |
+| Group bulletin, `BMMD1` = `LISTEN GROUP 2:` | `P2DEMO-5>APZUV5,WIDE1-1,WIDE2-1::BLN6BMMD1:FICTIONAL COMMAND BULLETIN` | `P2DEMO-5 BMMD1 ...` (no ACK) |
+| General bulletin | `P2DEMO-2>APZUV5,WIDE1-1,WIDE2-1::BLN8     :FICTIONAL GENERAL BULLETIN` | `P2DEMO-2 BLN8 ...` (no ACK) |
+| General announcement | `P2DEMO-3>APZUV5,WIDE1-1,WIDE2-1::BLNR     :FICTIONAL GENERAL ANNOUNCE` | `P2DEMO-3 ANNR ...` (no ACK) |
+| Individual message to our call sign | `P2DEMO-6>APZUV5,WIDE1-1,WIDE2-1::<our-call> :FICTIONAL INDIVIDUAL TEST{55` | individual text; radio answered `ack55` |
+
+| Screen | Capture |
+|---|---|
+| Inbox list: group labels `BMMD1`/`BRIG1`, announcement `ANNR` and individual message | [`images/inbox_list_types.png`](images/inbox_list_types.png) |
+| Group bulletin for `BRIG1` (`LISTEN GROUP 1:`) | [`images/inbox_group_bulletin_brig1.png`](images/inbox_group_bulletin_brig1.png) |
+| Group bulletin for `BMMD1` (`LISTEN GROUP 2:`) | [`images/inbox_group_bulletin_bmmd1.png`](images/inbox_group_bulletin_bmmd1.png) |
+| General bulletin `BLN8` | [`images/inbox_general_bulletin.png`](images/inbox_general_bulletin.png) |
+| General announcement `ANNR` | [`images/inbox_general_announcement.png`](images/inbox_general_announcement.png) |
+| Individual message read view | [`images/inbox_individual.png`](images/inbox_individual.png) |
+
+What happens to each kind:
+
+- **General bulletin** (`BLN` + digit + 5 spaces): always stored in the inbox
+  as `BLNn`; notification follows `BLN NOTIF` (default ON).
+- **General announcement** (`BLN` + uppercase letter + 5 spaces): always stored
+  as `ANNx`; notification follows `ANN NOTIF` (default ON).
+- **Group bulletin** (`BLN` + digit + 5-character group name): stored and
+  notified only if the 5 group characters match `LISTEN GROUP 1:` or
+  `LISTEN GROUP 2:`. The inbox/read header and notification use the configured
+  group name (`BRIG1`, `BMMD1`) rather than `GBLNn`. A non-matching group or a
+  bare `:GROUP    :` message is not put in the inbox; no group packet is ACKed.
+- **Replacement**: a later bulletin/announcement with the same origin and ID
+  (and same configured group for a group bulletin) replaces the stored text and
+  marks it unread; retransmitted identical text does not duplicate it.
+- **Clearing/expiry**: the bounded inbox holds 16 entries; the oldest is evicted
+  only on overflow and `*` deletes the selected entry. APRS 1.2 chapter 14 sets
+  no time expiry (messages are held until killed; bulletins/announcements are
+  cleared by the user and valid retransmissions reappear).
+- **Individual messages**: stored as `from + text`, notify always, and carry
+  `{id}`/`ack` when addressed to our call sign; reply-ACK `{MM}AA` handling and
+  dedupe on `MM` are described above.
+
 ## Position guard (1.25)
 
 `send_beacon()` computes the effective position from the live BLE fix
