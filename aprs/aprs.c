@@ -231,6 +231,7 @@ static uint16_t s_ack_ms;                /* until an acknowledgement goes out; 0
  * foreground. A single key is used because APP_Save keeps one newest record and its key. */
 #define STATE_MAGIC      0x41505253u    /* "APRS" */
 #define STATE_SCRATCH_OFF 1024u         /* after the two Dx_t receive streams at the start of scratch */
+#define FONT_SCRATCH_OFF  3072u         /* 320-byte 5x7 glyph table in RAM, after State_t */
 typedef struct {
 	uint32_t magic, crc;
 	uint8_t  n, pad[3];
@@ -996,6 +997,20 @@ static const uint8_t APRS_FONT5X7[64][5] = {
 	{ 0x40, 0x40, 0x40, 0x40, 0x40 },
 };
 
+static const uint8_t *s_font = (const uint8_t *)APRS_FONT5X7;
+
+static void font_use_ram(void)
+{
+	if (!s_scratch)
+		return;
+	uint8_t *dst = s_scratch + FONT_SCRATCH_OFF;
+	const uint8_t *src = (const uint8_t *)APRS_FONT5X7;
+
+	for (unsigned i = 0; i < sizeof APRS_FONT5X7; i++)
+		dst[i] = src[i];
+	s_font = dst;
+}
+
 static void text_line(uint8_t x, uint8_t y, const char *s, uint8_t cols, uint16_t fg, uint16_t bg)
 {
 	char p[21];
@@ -1014,7 +1029,7 @@ static void text_line(uint8_t x, uint8_t y, const char *s, uint8_t cols, uint16_
 				ch = (char)(ch - 32);
 			if (ch < ' ' || ch > '_')
 				ch = '?';
-			ST7735S_PushPixel((cc < 5u && row < 7u && (APRS_FONT5X7[(uint8_t)ch - ' '][cc] >> row) & 1u) ? fg : bg);
+			ST7735S_PushPixel((cc < 5u && row < 7u && (s_font[((uint8_t)ch - ' ') * 5u + cc] >> row) & 1u) ? fg : bg);
 		}
 	}
 	ST7735S_End();
@@ -2684,6 +2699,7 @@ static void start(bool fresh)
 		s_beacon_ms = every_ms();        /* as a mode: kept while it stops and starts again */
 	s_last = gAppsUptimeMs;
 	rx_start();
+	font_use_ram();                      /* glyphs read from scratch RAM while drawing, not flash */
 }
 
 static void vm_start(void)
@@ -3377,36 +3393,36 @@ static AppsResult_t tick(bool full)
 			s_redraw = true;
 	}
 	timers(s_view == V_LIST);
-	if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u))) {
-		/* A full redraw or a view change cancels pending targeted steps. */
-		if (s_step_mask && (s_step_view != s_view || s_redraw || full))
-			s_step_mask = 0;
-		/* Draw targeted rows first (one step per tick), then the cooperative full draw. */
-		if (s_step_mask && !s_draw_active) {
-			for (unsigned bit = 0; bit < 16u; bit++)
-				if (s_step_mask & (1u << bit)) {
-					s_step_mask &= (uint16_t)~(1u << bit);
-					draw_content_step(s_step_view, bit);
-					break;
-				}
-		} else if (s_draw_active || full || s_redraw || s_drawn != s_view) {
-			bool need_full = full || (s_draw_active && s_draw_full) ||
-			                 (s_drawn != s_view && s_view <= V_DETAIL) ||
-			                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
-			                 (s_drawn >= V_MSG) != (s_view >= V_MSG) ||
-			                 s_view == V_CONFIRM;
+	/* A full redraw or a view change cancels pending targeted steps. */
+	if (s_step_mask && (s_step_view != s_view || s_redraw || full))
+		s_step_mask = 0;
+	/* Targeted row redraw is one fast line and may run even while receiving; the full clear/title waits for quiet
+	 * so the 32-word FSK raw FIFO cannot overflow during a frame. */
+	if (s_step_mask && !s_draw_active) {
+		for (unsigned bit = 0; bit < 16u; bit++)
+			if (s_step_mask & (1u << bit)) {
+				s_step_mask &= (uint16_t)~(1u << bit);
+				draw_content_step(s_step_view, bit);
+				break;
+			}
+	} else if (!(s_os && (RADIO_Carrier() || SYSTEM_Ms() - s_flagms < 1500u)) &&
+	           (s_draw_active || full || s_redraw || s_drawn != s_view)) {
+		bool need_full = full || (s_draw_active && s_draw_full) ||
+		                 (s_drawn != s_view && s_view <= V_DETAIL) ||
+		                 (s_drawn >= V_SET) != (s_view >= V_SET) ||
+		                 (s_drawn >= V_MSG) != (s_view >= V_MSG) ||
+		                 s_view == V_CONFIRM;
 
-			if (!s_draw_active || full || s_redraw || s_draw_view != s_view) {
-				s_draw_active = true;
-				s_draw_step = 0;
-				s_draw_view = s_view;
-				s_draw_full = need_full;
-				s_redraw = false;
-			}
-			if (s_draw_active && draw_step()) {
-				s_draw_active = false;
-				s_drawn = s_draw_view;
-			}
+		if (!s_draw_active || full || s_redraw || s_draw_view != s_view) {
+			s_draw_active = true;
+			s_draw_step = 0;
+			s_draw_view = s_view;
+			s_draw_full = need_full;
+			s_redraw = false;
+		}
+		if (s_draw_active && draw_step()) {
+			s_draw_active = false;
+			s_drawn = s_draw_view;
 		}
 	}
 	return APPS_STAY;
