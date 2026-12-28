@@ -24,7 +24,8 @@ Notes from the bench:
 
 - The radio's BK4819 FSK path synchronized reliably with the HackRF TX
   deviation at about 5–8 kHz and moderate TX gain (the script defaults are
-  8 kHz and gain 15). 2 kHz deviation was not decoded.
+  8 kHz and gain 15). 2 kHz deviation was not decoded. In the APRS 1.25+
+  background run a 60-flag preamble worked reliably; a 30-flag preamble missed.
 - The radio receiver window stays busy for several seconds after a sync; the
   APRS app now re-arms immediately after decoding a valid frame.
 - The script prints decoded TNC2-style lines and the raw AX.25 bytes. No

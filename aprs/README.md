@@ -52,12 +52,16 @@ Verified in the tests:
 | Radio sent message → HackRF RX → HackRF ACK → radio | Radio transmitted `...:TEST{01`; HackRF decoded it and sent `:N0CALL-1 :ack01`; radio showed `IT WAS RECEIVED` / `MESSAGE RECEIVED`. |
 | APRS 1.24 background mode | Main screen in VFO at 144.390 with `APRS W L`; message from `N0CALL-3` showed note `MSG FROM N0CALL-3` and the radio's auto-ACK was decoded by HackRF; status from `N0CALL-4` showed `N0CALL-4 STATUS` on the main screen bottom line. |
 | APRS 1.25 background mode, BLE ON | Message from `N0CALL-5` was kept across the background-to-app hand-over: the APRS app opened directly on `TEST MESSAGE` with its age; BLE quiet gating left the background receiver working. |
+| APRS background + app round trip | HackRF message on 144.390 (60-flag preamble, 8 kHz deviation, gain 15) into background mode: radio showed `MSG FROM N0CALL-2`, auto-ACK `:ack10` was decoded by HackRF, and opening APRS restored the pending message `BG TEST 2`. A radio-composed message `1234{01` (app foreground, 430.930) was captured by HackRF; HackRF returned `:ack01` and the radio changed from `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. |
 
 Bench parameters that worked: 144.390 MHz, 2.4 MS/s HackRF sample rate, TX
 deviation about 8 kHz (5 kHz also worked) and TX gain about 10–15 dB. A
 deviation of 2 kHz was not decoded by the radio. The radio receiver window
 stays busy for a few seconds after a sync; the re-arm change removes that wait
-after successfully decoded frames.
+after successfully decoded frames. In the APRS 1.25+ background run a 30-flag
+preamble was not decoded; 60 flags (500 ms) worked reliably. The round-trip
+test used `N0CALL` placeholders; no real callsigns, coordinates, device
+addresses or raw captures are kept in the repository.
 
 ## Background mode (`MODULATION = APRS`)
 
