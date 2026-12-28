@@ -31,10 +31,10 @@ bench and tests.
 
 ## Current status (APRS 1.34)
 
-Latest app build: **28,132 bytes**, module version `0x122` (1.34), built against
-firmware **v1.0.28**. Host parser tests pass. Radio installation/bench for 1.34
-is pending (the radio was not responding on its serial port when the build was
-made); the previous 1.33 build is the last one installed on the radio.
+Latest app build: **28,132 bytes**, module version `0x122` (1.34), installed
+on a UV-5R Mini with firmware **v1.0.28**. Host parser tests pass; settings
+navigation with 15 `DOWN` key injections at 160 ms intervals registered all 15
+steps and the chunked screen redraw settled correctly.
 
 What works in the current version:
 
@@ -83,7 +83,7 @@ documented as working in this README.
 
 | Version | State | Main changes | Evidence |
 |---|---|---|---|
-| **1.34** | **Current** | Chunked screen redraw (one row/line per tick; full clear spread over 8 bands plus title) and foreground flash save deferred until 300 ms without keys and while drawing; background scratch checksum preserved | Build + host tests; radio install/bench pending |
+| **1.34** | **Current** | Chunked screen redraw (one row/line per tick; full clear spread over 8 bands plus title) and foreground flash save deferred until 300 ms without keys and while drawing; background scratch checksum preserved | Host tests + radio key-navigation bench |
 | 1.33 | Superseded | Configured group-bulletin entries show the configured group name (`BRIG1`, `BMMD1`) in the inbox, read header and notification; old `GBLNn` labels migrate cleanly on load | Host tests + radio bench |
 | 1.32 | Superseded | Group bulletins labelled with the configured group name instead of `GBLNn`; old `GBLNn` entries migrated on load | Radio bench |
 | 1.31 | Superseded | Settings rows renamed `LISTEN GROUP 1:` and `LISTEN GROUP 2:` (fits 21 columns as `LISTEN GROUP 1: BRIG1`) | Radio bench (settings) |
@@ -442,7 +442,7 @@ bench after the stop instruction):
 
 | Version | Test | Result |
 |---|---|---|
-| 1.34 | Key responsiveness build | Build 28,132 bytes ver 0x122 (crc 78E4D646); host tests pass; radio install/bench pending (serial unresponsive) |
+| 1.34 | Key responsiveness build | Build 28,132 bytes ver 0x122 (crc 78E4D646) installed; host tests pass; 15 `DOWN` key injections at 160 ms intervals all registered in APRS settings and the screen settled correctly |
 | 1.33 | Group-bulletin labels | `P2DEMO-2>...::BLN9BRIG1:...` and `P2DEMO-3>...::BLN3BMMD1:...` entered the inbox/read header as `P2DEMO-2 BRIG1` / `P2DEMO-3 BMMD1`; old `GBLNn` entries migrated to the configured group names without leftover bytes |
 | 1.32 | Group-bulletin label migration | Group bulletins stored with the configured group name; old `GBLNn` inbox entries migrated on load |
 | 1.31 | Settings labels | Settings showed `LISTEN GROUP 1: BRIG1` / `LISTEN GROUP 2: BMMD1` within 21 columns |
