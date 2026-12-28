@@ -136,7 +136,7 @@ into the next release when a PR is opened. The mapping is:
 
 | Fork internal versions | MegaTheLEGEND release | Status |
 |---|---|---|
-| 1.9 and 1.28–1.40 | APRS 1.9 | PR `pr/aprs-1.9` from `upstream/main` (pending) |
+| 1.9 and 1.28–1.40 | APRS 1.9 | PR [#85](https://github.com/MegaTheLEGEND/UV-5R-Mini-Apps/pull/85) from `upstream/main` (open) |
 | 1.24–1.27 | APRS 1.8 | Merged upstream via PR #79 |
 | 1.8 | APRS 1.8 | Base release |
 
