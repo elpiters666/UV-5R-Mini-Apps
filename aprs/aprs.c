@@ -1151,7 +1151,7 @@ static void draw_confirm(void)
 		line(54, "OTHERS MAY SEE IT", COLOR_TEXT);
 		line(70, "AND RESPOND OR ALERT.", COLOR_TEXT);
 	}
-	line(118, "MENU SEND  EXIT CANCEL", COLOR_DIM);
+	line(118, "MENU SEND EXIT CANCEL", COLOR_DIM);
 }
 
 static void draw(bool full)
