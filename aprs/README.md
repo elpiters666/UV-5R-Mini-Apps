@@ -1,6 +1,6 @@
 # APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.25: the receive path changes, the HackRF bench
+This page documents APRS 1.26: the receive path changes, the HackRF bench
 tests, the background `MODULATION = APRS` mode, APRS format conformance, message
 retries, alert/emergency, pending messages, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
@@ -197,18 +197,29 @@ channel is busy (`RADIO_Carrier`), do not retry after ACK/REJ, and stop if the
 user edits the message. The same message number and text are used for each
 attempt. Retries run while the APRS app is open in the foreground.
 
-## Alert and emergency (`ALERT`, 1.25)
+## Alert and emergency (`ALERT`, 1.25/1.26)
 
-The settings row `ALERT` selects `OFF`, `ALERT` or `EMERGENCY`. When set, every
-beacon built by the app starts its comment field with `!ALERT!` or
-`!EMERGENCY!` (the APRS emergency-code convention; `!EMERGENCY!` must be at the
-start of the free-field position/object comment), and `EMERGENCY` also
-transmits the Alternate Symbol Table `\!` Emergency symbol. Pressing `1` on
-the list (or the automatic beacon timer) sends the alert position report;
-`OFF` restores the normal `Open-UV5R-Mini` comment and selected icon. The
-setting is kept in the app options (`OPT_KEY` bits 3-4). References:
-`APRS-Symbols.pdf` (`\!` Emergency) and the WB4APR emergency/alert comment
-convention (`!EMERGENCY!`, `!ALERT!`).
+APRS has no separate emergency message Data Type; emergency/alert is carried
+in a position report: the free-field comment starts with `!EMERGENCY!` or
+`!ALERT!` (WB4APR emergency-code convention) and the Emergency symbol is
+Alternate Table `\!` (`APRS-Symbols.pdf`); Mic-E equipment also uses the
+Mic-E Emergency position comment.
+
+The settings row `ALERT` selects `OFF`, `ALERT` or `EMERGENCY` for automatic
+beacons. In addition, on the station list (1.26) the dedicated keys send a
+position report immediately with the current location:
+
+- `1` — normal beacon (uses `ALERT` if set)
+- `3` — **ALERT beacon**: comment starts with `!ALERT!`
+- `4` — **EMERGENCY beacon**: comment starts with `!EMERGENCY!` and symbol is
+  `\!` (Alternate Table Emergency)
+
+The position guard applies to all of them (`NO POSITION SET` if no live/static
+position). The `ALERT` setting is kept in the app options (`OPT_KEY` bits 3-4);
+keys 3/4 are one-shot and do not change the saved setting, so automatic
+beacons keep the chosen `ALERT` mode. References: `APRS-Symbols.pdf` (`\!`
+Emergency) and WB4APR's emergency/alert comment convention (`!EMERGENCY!`,
+`!ALERT!`).
 
 ## APRS symbol names (1.25)
 

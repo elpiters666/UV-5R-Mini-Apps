@@ -42,8 +42,8 @@
  *             and distances; with SAVE POS on it also becomes the LAT/LON setting, otherwise those stay the static
  *             flash default.
  *
- * Keys on the list: UP/DOWN pick, MENU the station's details, 1 beacon, 2 messages, 0 the other receive mode, * settings,
- * EXIT back. */
+ * Keys on the list: UP/DOWN pick, MENU the station's details, 1 beacon, 2 messages, 3 alert beacon, 4 emergency
+ * beacon, 0 the other receive mode, * settings, EXIT back. */
 #include "app/userapp.h"
 #include "app/scratch.h"
 #include "driver/system.h"
@@ -1274,12 +1274,11 @@ static bool tx_frame(const uint8_t *f, unsigned n, const char *done)
 	return true;
 }
 
-static void send_beacon(void)
+static void send_beacon_alert(uint8_t a)
 {
 	uint8_t f[128];
 	AprsConf_t c = s_c;
 	unsigned n;
-	uint8_t a = (uint8_t)((s_opt & OPT_ALERT_MASK) >> OPT_ALERT_SHIFT);
 	const char *prefix = a == ALERT_ALERT ? "!ALERT! " : a == ALERT_EMERGENCY ? "!EMERGENCY! " : 0;
 
 	if (s_gps_ok) {
@@ -1300,6 +1299,11 @@ static void send_beacon(void)
 		say("NO CALL SIGN SET");
 	else
 		tx_frame(f, n, a == ALERT_EMERGENCY ? "EMERGENCY SENT" : a == ALERT_ALERT ? "ALERT SENT" : "BEACON SENT");
+}
+
+static void send_beacon(void)
+{
+	send_beacon_alert((uint8_t)((s_opt & OPT_ALERT_MASK) >> OPT_ALERT_SHIFT));
 }
 
 /* The message. A new one gets the next number; the same one again keeps it, so the other station knows it already. */
@@ -2427,6 +2431,10 @@ static AppsResult_t key(KEY_Code_t k)
 		s_mrow = unread() ? 3u : s_to[0] ? 1u : 0u;
 	} else if (k == KEY_1)
 		send_beacon();
+	else if (k == KEY_3)
+		send_beacon_alert(ALERT_ALERT);
+	else if (k == KEY_4)
+		send_beacon_alert(ALERT_EMERGENCY);
 	else if (k == KEY_0) {
 		s_mode ^= 1u;
 		rx_start();
@@ -2484,4 +2492,4 @@ static AppsResult_t tick(bool full)
 }
 
 USER_APP_FULL("APRS", enter, key, tick, leave, false, false,
-	"UP/DN  PICK\nMENU  DETAILS\n1  SEND BEACON/ALERT\n2  MESSAGES\n*  SETTINGS\n0  RX MODE\nEXIT  LEAVE\nIN SETTINGS:\nMENU  PICK OR KEEP\nUP/DN  CHANGE\n*  N/S OR E/W", 0);
+	"UP/DN  PICK\nMENU  DETAILS\n1  BEACON\n2  MESSAGES\n3  ALERT BEACON\n4  EMERGENCY BEACON\n*  SETTINGS\n0  RX MODE\nEXIT  LEAVE\nIN SETTINGS:\nMENU  PICK OR KEEP\nUP/DN  CHANGE\n*  N/S OR E/W", 0);
