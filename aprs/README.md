@@ -261,6 +261,34 @@ core monitor can keep the link advertised as documented in
 [gps_ble/README.md](gps_ble/README.md). The link is also stopped at the start
 and end of every APRS transmission (`tx_frame`).
 
+## APRS data types on the radio (HackRF, fictional PNG station)
+
+Frames were sent from the HackRF/PortaPack (HackRF mode) to the radio APRS app
+(foreground, 144.800 MHz, 60-flag preamble, 8 kHz deviation, TX gain 15). All
+callsigns are fictional Papua New Guinea (P2) stations `P2DEMO-2` to
+`P2DEMO-8`; the position is the fictional PNG location `0630.00S/14530.00E`.
+No alert or emergency frame was sent. The screenshots are 3x nearest-neighbour
+copies of the 128x128 radio LCD content; the top bar was cropped and the
+radio's own callsign and the distance/bearing row were blacked out for
+privacy. All callsigns and coordinates shown are placeholders.
+
+| APRS type | Sent information field | Screenshot |
+|---|---|---|
+| Position (`!`, no timestamp, no messaging) | `!0630.00S/14530.00E>FICTIONAL PNG POS` | [`images/types_position.png`](images/types_position.png) |
+| Status (`>`) | `>FICTIONAL PNG STATUS` | [`images/types_status.png`](images/types_status.png) |
+| Object (`;`, live, DHM timestamp) | `;PNGDEMO  *092345z0630.00S/14530.00E>FICTIONAL PNG OBJ` | [`images/types_object.png`](images/types_object.png) |
+| Item (`)`, live) | `)PNGITEM!0630.00S/14530.00E>FICTIONAL PNG ITEM` | [`images/types_item.png`](images/types_item.png) |
+| Positionless weather (`_`, MDHM) | `_10092345c220s004g005t077r000p000P000h50b09900FICTIONAL PNG WX` | [`images/types_weather.png`](images/types_weather.png) |
+| Telemetry (`T#`) | `T#005,199,000,255,073,123,01101001 FICTIONAL PNG TELEM` | [`images/types_telemetry.png`](images/types_telemetry.png) |
+| Message (`:` to `P2DEMO-9`, not to the radio) | `:P2DEMO-9 :FICTIONAL PNG MSG` | [`images/types_message.png`](images/types_message.png) |
+| Station list (six most recent entries) | list screen | [`images/types_list.png`](images/types_list.png) |
+
+The app detail screen shows the kind (`POS`, `STATUS`, `OBJECT`, `ITEM`, `WX`,
+`TELEM`, `MSG`), the symbol name in words for position reports
+(`ICON CAR`), coordinates for the position report, and the received
+comment/text. The `list` screenshot shows the six-entry `HEARD_N` limit;
+receiving a seventh station drops the oldest row.
+
 ## Firmware PRs and verification
 
 - Reply-ACK message number preservation:
