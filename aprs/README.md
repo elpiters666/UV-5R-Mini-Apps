@@ -1,6 +1,6 @@
 # APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.26: the receive path changes, the HackRF bench
+This page documents APRS 1.27: the receive path changes, the HackRF bench
 tests, the background `MODULATION = APRS` mode, APRS format conformance, message
 retries, alert/emergency, pending messages, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
@@ -217,9 +217,18 @@ position report immediately with the current location:
 The position guard applies to all of them (`NO POSITION SET` if no live/static
 position). The `ALERT` setting is kept in the app options (`OPT_KEY` bits 3-4);
 keys 3/4 are one-shot and do not change the saved setting, so automatic
-beacons keep the chosen `ALERT` mode. References: `APRS-Symbols.pdf` (`\!`
-Emergency) and WB4APR's emergency/alert comment convention (`!EMERGENCY!`,
-`!ALERT!`).
+beacons keep the chosen `ALERT` mode.
+
+**Confirmation (1.27):** every alert/emergency beacon asks before keying:
+keys 3 and 4 (also key 1 when `ALERT` is active) open an `APRS ALERT` screen
+that states `SENDS LOCATION WITH !ALERT! COMMENT` or `SENDS LOCATION WITH
+!EMERGENCY! COMMENT AND EMERGENCY SYMBOL. ONLY FOR REAL DANGER!`, with
+`MENU SEND` to confirm and `EXIT CANCEL` to abort. Selecting `ALERT` or
+`EMERGENCY` in the settings also asks for the same confirmation before keeping
+the change; cancel restores the previous setting. Automatic beacons use the
+already-confirmed `ALERT` setting (so background operation works without a
+prompt). References: `APRS-Symbols.pdf` (`\!` Emergency) and WB4APR's
+emergency/alert comment convention (`!EMERGENCY!`, `!ALERT!`).
 
 ## APRS symbol names (1.25)
 

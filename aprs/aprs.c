@@ -81,7 +81,7 @@ typedef struct {
 	uint8_t     count;
 } Heard_t;
 
-enum { V_LIST, V_DETAIL, V_MSG, V_READ, V_TYPE, V_SET, V_EDIT };   /* V_TYPE: a field of V_MSG */
+enum { V_LIST, V_DETAIL, V_MSG, V_READ, V_TYPE, V_SET, V_EDIT, V_CONFIRM };   /* V_TYPE: a field of V_MSG */
 enum { S_FREQ, S_REGION, S_CALL, S_SSID, S_ICON, S_LAT, S_LON, S_BEACON, S_MODE,
        S_BLE, S_FMT, S_SAVPOS, S_ALERT, S_N };
 #define FREQ_KEY   0x46525031u          /* the tag of the kept frequency */
@@ -199,6 +199,7 @@ typedef struct {
 } Msg_t;
 static Msg_t    s_in[INBOX_N];           /* newest first */
 static uint8_t  s_in_n, s_read, s_mrow;  /* the one shown; the row: 0 TO, 1 TEXT, 2 SEND, then the messages */
+static uint8_t  s_confirm_alert, s_confirm_from_set, s_confirm_old;   /* alert/emergency confirmation */
 static char     s_to[10], s_text[TEXT_N + 1u], s_typed[TEXT_N + 1u];
 static uint8_t  s_m_seq, s_m_acked;      /* 0 not sent, 1 sent, 2 acknowledged, 3 rejected, 4 failed */
 static uint32_t s_m_tx_ms, s_m_due_ms;  /* first send time and next retry time (gAppsUptimeMs) */
@@ -799,7 +800,10 @@ static void title(void)
 	char f[12];
 
 	APPS_FormatMhz(f, aprs_freq());
-	UI_TitleBar(s_view >= V_SET ? "APRS SET" : s_view >= V_MSG ? "APRS MESSAGE" : "APRS", s_view >= V_MSG && s_view < V_SET ? "" : f);
+	if (s_view == V_CONFIRM)
+		UI_TitleBar("APRS ALERT", "");
+	else
+		UI_TitleBar(s_view >= V_SET ? "APRS SET" : s_view >= V_MSG ? "APRS MESSAGE" : "APRS", s_view >= V_MSG && s_view < V_SET ? "" : f);
 }
 
 /* The list: how many were heard, then a row each: call, what it sent, how far (or how long ago).
@@ -1130,6 +1134,26 @@ static void draw_set(void)
 		bottom("UP/DN, THEN MENU");
 }
 
+static void draw_confirm(void)
+{
+	ST7735S_FillRect(0, 0, LCD_WIDTH, LCD_HEIGHT, COLOR_BG);
+	title();
+	if (s_confirm_alert == ALERT_EMERGENCY) {
+		line(15, "EMERGENCY BEACON", COLOR_WARN);
+		line(30, "SENDS LOCATION WITH", COLOR_TEXT);
+		line(42, "!EMERGENCY! COMMENT", COLOR_TEXT);
+		line(54, "AND EMERGENCY SYMBOL.", COLOR_TEXT);
+		line(70, "ONLY FOR REAL DANGER!", COLOR_WARN);
+	} else {
+		line(15, "ALERT BEACON", COLOR_WARN);
+		line(30, "SENDS LOCATION WITH", COLOR_TEXT);
+		line(42, "!ALERT! COMMENT.", COLOR_TEXT);
+		line(54, "OTHERS MAY SEE IT", COLOR_TEXT);
+		line(70, "AND RESPOND OR ALERT.", COLOR_TEXT);
+	}
+	line(118, "MENU SEND  EXIT CANCEL", COLOR_DIM);
+}
+
 static void draw(bool full)
 {
 	if (full) {                           /* the screen it opens on (the menu) is still there: clear it */
@@ -1144,6 +1168,8 @@ static void draw(bool full)
 		draw_msg();
 	else if (s_view == V_READ)
 		draw_read();
+	else if (s_view == V_CONFIRM)
+		draw_confirm();
 	else
 		draw_set();
 }
@@ -1274,6 +1300,21 @@ static bool tx_frame(const uint8_t *f, unsigned n, const char *done)
 	return true;
 }
 
+static uint8_t alert_mode(void)
+{
+	return (uint8_t)((s_opt & OPT_ALERT_MASK) >> OPT_ALERT_SHIFT);
+}
+
+static void confirm_alert(uint8_t a, uint8_t from_set, uint8_t old)
+{
+	s_confirm_alert = a;
+	s_confirm_from_set = from_set;
+	s_confirm_old = old;
+	s_say_ms = 0;
+	s_view = V_CONFIRM;
+	s_redraw = true;
+}
+
 static void send_beacon_alert(uint8_t a)
 {
 	uint8_t f[128];
@@ -1303,7 +1344,7 @@ static void send_beacon_alert(uint8_t a)
 
 static void send_beacon(void)
 {
-	send_beacon_alert((uint8_t)((s_opt & OPT_ALERT_MASK) >> OPT_ALERT_SHIFT));
+	send_beacon_alert(alert_mode());
 }
 
 /* The message. A new one gets the next number; the same one again keeps it, so the other station knows it already. */
@@ -2020,9 +2061,13 @@ static void edit_key(KEY_Code_t k)
 	if (!typed_row()) {
 		if (k == KEY_ACT_UP || k == KEY_ACT_DOWN)
 			(void)choice(k == KEY_ACT_UP ? 1 : -1);
-		else if (k == KEY_ACT_MENU)
-			s_view = V_SET;
-		else if (k == KEY_ACT_EXIT) {        /* as it was */
+		else if (k == KEY_ACT_MENU) {
+			uint8_t a = alert_mode();
+			if (s_row == S_ALERT && a && a != s_old)
+				confirm_alert(a, 1, s_old);
+			else
+				s_view = V_SET;
+		} else if (k == KEY_ACT_EXIT) {        /* as it was */
 			if (s_row == S_SSID)
 				s_c.ssid = s_old;
 			else if (s_row == S_ICON)
@@ -2346,6 +2391,26 @@ static AppsResult_t key(KEY_Code_t k)
 		s_redraw = true;
 		return APPS_STAY;
 	}
+	if (s_view == V_CONFIRM) {
+		if (k == KEY_ACT_MENU) {
+			uint8_t a = s_confirm_alert;
+			uint8_t from_set = s_confirm_from_set;
+			s_confirm_alert = 0;
+			if (from_set)
+				s_view = V_SET;
+			else {
+				s_view = V_LIST;
+				send_beacon_alert(a);
+			}
+		} else if (k == KEY_ACT_EXIT) {
+			if (s_confirm_from_set)
+				s_opt = (uint8_t)((s_opt & ~OPT_ALERT_MASK) | (s_confirm_old << OPT_ALERT_SHIFT));
+			s_confirm_alert = 0;
+			s_view = s_confirm_from_set ? V_SET : V_LIST;
+		}
+		s_redraw = true;
+		return APPS_STAY;
+	}
 	if (s_view == V_READ) {
 		if (k == KEY_ACT_EXIT)
 			s_view = V_MSG;
@@ -2429,12 +2494,16 @@ static AppsResult_t key(KEY_Code_t k)
 	} else if (k == KEY_2) {
 		s_view = V_MSG;
 		s_mrow = unread() ? 3u : s_to[0] ? 1u : 0u;
-	} else if (k == KEY_1)
-		send_beacon();
-	else if (k == KEY_3)
-		send_beacon_alert(ALERT_ALERT);
+	} else if (k == KEY_1) {
+		uint8_t a = alert_mode();
+		if (a)
+			confirm_alert(a, 0, 0);
+		else
+			send_beacon_alert(ALERT_OFF);
+	} else if (k == KEY_3)
+		confirm_alert(ALERT_ALERT, 0, 0);
 	else if (k == KEY_4)
-		send_beacon_alert(ALERT_EMERGENCY);
+		confirm_alert(ALERT_EMERGENCY, 0, 0);
 	else if (k == KEY_0) {
 		s_mode ^= 1u;
 		rx_start();
