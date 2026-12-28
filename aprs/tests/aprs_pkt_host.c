@@ -28,16 +28,11 @@ int main(void)
 	      "group bulletin parses");
 	CHECK(x.kind == APRS_K_GROUP_BULLETIN && x.id == '4' &&
 	      !strcmp(x.to, "BLN4WX   "), "group bulletin fields");
-	CHECK(APRS_GroupMatch("WX       ", "WX   "), "group match padded");
-	CHECK(!APRS_GroupMatch("WX      X", "WX   "), "group match rejects trailing junk");
-	CHECK(!APRS_GroupMatch("BRIG1    ", "WX   "), "group mismatch");
-
 	memset(&x, 0, sizeof x);
-	CHECK(APRS_DescribeEx("W1AW>APRS::BRIG1    :Brigade message", "KJ7ABC-7", &h, &x),
-	      "group message parses");
+	CHECK(APRS_DescribeEx("W1AW>APRS::BRIG1    :Bare group addressee", "KJ7ABC-7", &h, &x),
+	      "bare group addressee parses");
 	CHECK(x.kind == APRS_K_MSG_OTHER && !strcmp(x.to, "BRIG1    ") && h.seq[0] == 0,
-	      "group addressee is not ours and is not acked");
-	CHECK(APRS_GroupMatch(x.to, "BRIG1"), "group message matches BRIG1");
+	      "bare group addressee is a normal message, not a group bulletin and not ours");
 
 	memset(&x, 0, sizeof x);
 	CHECK(APRS_DescribeEx("W1AW>APRS::KJ7ABC-7 :REPLY ACK{AB}07", "KJ7ABC-7", &h, &x),

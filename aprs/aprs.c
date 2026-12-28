@@ -412,13 +412,30 @@ static void state_load(void)
 			              (p->grp[g][i] >= '0' && p->grp[g][i] <= '9') ||
 			              p->grp[g][i] == '-' ? p->grp[g][i] : ' ';
 	s_in_n = p->n <= APRS_BOX_N ? p->n : (uint8_t)APRS_BOX_N;
-	for (unsigned i = 0; i < s_in_n; i++) {
-		p->m[i].from[9] = 0;
-		p->m[i].kind[6] = 0;
-		p->m[i].text[67] = 0;
-		p->m[i].seq[5] = 0;
-		if (p->m[i].t > gAppsUptimeMs)
-			p->m[i].t = gAppsUptimeMs;
+	{
+		unsigned w = 0;
+
+		for (unsigned i = 0; i < s_in_n; i++) {
+			p->m[i].from[9] = 0;
+			p->m[i].kind[6] = 0;
+			p->m[i].text[67] = 0;
+			p->m[i].seq[5] = 0;
+			if (p->m[i].t > gAppsUptimeMs)
+				p->m[i].t = gAppsUptimeMs;
+			if (p->m[i].kind[0] == 'G' && p->m[i].kind[1] == 'R' && p->m[i].kind[2] == 'P')
+				continue;                /* 1.29 non-standard bare group messages: drop on upgrade */
+			if (w != i)
+				p->m[w] = p->m[i];
+			w++;
+		}
+		if (w != s_in_n) {
+			s_in_n = (uint8_t)w;
+			p->n = s_in_n;
+			p->magic = STATE_MAGIC;
+			p->crc = 0;
+			p->crc = state_hash(p);
+			s_state_dirty = 1;
+		}
 	}
 	if (from_scratch)
 		s_state_dirty = 1;              /* background inbox may be newer than storage: save it in foreground */
@@ -1034,7 +1051,7 @@ static bool msg_is_msg(const Msg_t *m)
 	       m->kind[3] == ' ' && m->kind[4] == 'M';
 }
 
-/* "BLN3" / "ANNQ" / "GBLN4" / "GRP1" / "EMERG" for the header and list */
+/* "BLN3" / "ANNQ" / "GBLN4" / "EMERG" for the header and list */
 static char *msg_kind_text(const Msg_t *m, char *o)
 {
 	o = put(o, m->kind);
@@ -1758,10 +1775,8 @@ static void notify_entry(const Msg_t *m, bool enabled)
 				say("BULLETIN RECEIVED");
 			else if (k[0] == 'A' && k[1] == 'N')
 				say("ANNOUNCEMENT");
-			else if (k[0] == 'G' && k[1] == 'B')
-				say("GROUP BULLETIN");
 			else
-				say("GROUP MESSAGE");
+				say("GROUP BULLETIN");
 		}
 	}
 	RADIO_Beep(1500, 120);
@@ -1833,25 +1848,7 @@ static unsigned group_slot_field5(const char *field)
 	return 0u;
 }
 
-static unsigned group_slot_to(const char *to9)
-{
-	for (unsigned g = 0; g < 2u; g++) {
-		bool set = group5_configured(s_grp[g]);
-		bool ok = set;
-
-		for (unsigned i = 0; ok && i < APRS_GRP_LEN; i++)
-			if (to9[i] != s_grp[g][i])
-				ok = false;
-		for (unsigned i = APRS_GRP_LEN; ok && i < 9u; i++)
-			if (to9[i] != ' ')
-				ok = false;
-		if (ok)
-			return g + 1u;
-	}
-	return 0u;
-}
-
-/* general bulletin, announcement, group bulletin or configured group message into the inbox */
+/* general bulletin, announcement or configured group bulletin into the inbox */
 static bool handle_inbox_message(const AprsHeard_t *h, const AprsInfo_t *inf)
 {
 	char kind[7], seq[3] = { 0, 0, 0 };
@@ -1878,13 +1875,6 @@ static bool handle_inbox_message(const AprsHeard_t *h, const AprsInfo_t *inf)
 		seq[0] = (char)inf->id;
 		mflags |= slot == 1u ? MF_GRP1 : MF_GRP2;
 		enabled = true;                  /* configured group implies notifications ON */
-		break;
-	case APRS_K_MSG_OTHER:
-		slot = group_slot_to(inf->to);
-		if (!slot)
-			return false;            /* not one of our configured group addressees */
-		put(kind, slot == 1u ? "GRP1" : "GRP2");
-		enabled = true;
 		break;
 	default:
 		return false;
@@ -2014,7 +2004,7 @@ static void heard(const uint8_t *frame, unsigned len)
 		message(&h, inf.flags);
 		handled = true;
 	} else if (inf.kind == APRS_K_BULLETIN || inf.kind == APRS_K_ANNOUNCE ||
-	           inf.kind == APRS_K_GROUP_BULLETIN || inf.kind == APRS_K_MSG_OTHER) {
+	           inf.kind == APRS_K_GROUP_BULLETIN) {
 		handled = handle_inbox_message(&h, &inf);
 		if (inf.kind == APRS_K_BULLETIN)
 			put(h.kind, "BLN");

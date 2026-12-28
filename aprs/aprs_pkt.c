@@ -426,24 +426,6 @@ static uint8_t message_class(const char *to)
 	return APRS_K_MSG_OTHER;
 }
 
-bool APRS_GroupMatch(const char *to, const char *grp)
-{
-	bool set = false;
-
-	for (unsigned i = 0; i < APRS_GRP_LEN; i++) {
-		if (grp[i] != ' ')
-			set = true;
-		if (to[i] != grp[i])
-			return false;
-	}
-	if (!set)
-		return false;
-	for (unsigned i = APRS_GRP_LEN; i < 9u; i++)
-		if (to[i] != ' ')
-			return false;
-	return true;
-}
-
 bool APRS_DescribeEx(const char *t, const char *me, AprsHeard_t *h, AprsInfo_t *inf)
 {
 	const char *gt = t, *info, *k;

@@ -1,10 +1,10 @@
 # APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.29: the receive path changes, the HackRF bench
+This page documents APRS 1.30: the receive path changes, the HackRF bench
 tests, the background `MODULATION = APRS` mode, APRS format conformance, message
 retries, reply-ACK message numbers, the bounded inbox (individual messages,
 alerts/emergencies, general bulletins, announcements and configured group
-bulletins/messages), group settings, BLE quiet gating, symbol names, the
+bulletins), group settings, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
 the Android background GPS configuration.
 
@@ -57,7 +57,7 @@ Verified in the tests:
 | APRS background + app round trip | HackRF message on 144.390 (60-flag preamble, 8 kHz deviation, gain 15) into background mode: radio showed `MSG FROM N0CALL-2`, auto-ACK `:ack10` was decoded by HackRF, and opening APRS restored the pending message `BG TEST 2`. A radio-composed message `1234{01` (app foreground, 430.930) was captured by HackRF; HackRF returned `:ack01` and the radio changed from `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. |
 | APRS 1.28 reply-ACK (firmware 1.0.28) | HackRF sent `:N0CALL-1 :REPLY ACK{AB}07` on 144.390 into background mode; radio replied `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-2 :ackAB}07` (whole `{AB}07` message number copied into the ACK) and showed `MSG FROM N0CALL-2`. App 1.27 stopped the message number at `}` (so the ACK could not copy the `}AA` suffix); the parser now keeps the full reply-ack `MM}AA` form per APRS 1.2 chapter 14. |
 | APRS 1.29 inbox types | HackRF sent general bulletin `:BLN3     :...` and announcement `:BLNQ     :...` with `N0CALL` placeholders; radio showed `BLN3 FROM N0CALL-2` / `ANNQ FROM N0CALL-3` in background and foreground, stored both in the inbox and opened unread entries; neither was acknowledged. |
-| APRS 1.29 group bulletin and group messages | With two 5-character group names configured in `GRP BLN1`/`GRP BLN2`, HackRF sent `:BLN4GRP1G:...` (group bulletin) and `:GRP1G    :...` / `:GRP2G    :...` (group messages); radio showed `GBLN4 FROM N0CALL-2`, `GRP1 FROM N0CALL-2`, `GRP2 FROM N0CALL-3`, kept them in the inbox and sent no ACK. An unconfigured group addressee was not adopted into the inbox. |
+| APRS 1.30 group bulletin (standard format) | With two 5-character group names configured in `GRP BLN1`/`GRP BLN2`, HackRF sent `:BLN4GRP1G:FICTIONAL BLN GROUP STANDARD`; radio showed `GBLN4 FROM N0CALL-2`, stored `GBLN` ID `4` in the inbox and sent no ACK. An unconfigured group name (`:BLN4OTHER:...`) was not adopted. A bare `:GRP1G    :...` message is a normal APRS message, not a group bulletin, and is not put in the inbox (1.30 removed the 1.29 non-standard GRP1/GRP2 paths and discards their old inbox entries). |
 | APRS 1.29 reply-ACK AA and dedupe | Radio sent `TEST{01`; HackRF sent `:N0CALL-1 :REPLY RX{AB}01`; radio answered `ackAB}01` and changed `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. A second copy with `{AB}02` was answered `ackAB}02` and did not add a second inbox entry (dedupe on `MM`, ignoring `AA`). |
 | APRS 1.29 delete and persistence | `*` in the message list/read view deletes the selected entry; inbox entries, options and the two configured group names survived an app update and reboot (one checksummed app-storage record). |
 
@@ -166,7 +166,7 @@ four different keys is replaced by the single state record.
 
 The inbox keeps, newest first, up to 16 entries: individual messages addressed
 to our call sign, alerts and emergencies received from anyone, general
-bulletins, announcements, group bulletins and group messages. It is bounded in
+bulletins, announcements and configured group bulletins. It is bounded in
 RAM/scratch and persisted in the single app-storage record above; the oldest
 entry is evicted only when the 16-entry capacity overflows, and `*` deletes the
 selected entry in the message list or read view. APRS 1.2 chapter 14 does not
@@ -188,20 +188,23 @@ Message classification (APRS 1.2 chapter 14) and ACK rules:
   as `BLN` with ID `n`. General announcement `:BLNx     :text` (single uppercase
   letter `x`, five spaces) is stored as `ANN`. The obsolete no-`:` format is
   treated as Status, not as bulletin/announcement.
-- `BLNnNAME :text` is a group bulletin: `NAME` is up to 5 characters padded
-  with spaces to five. It is adopted only when it equals `GRP BLN1` or
-  `GRP BLN2`; otherwise it is not put in the inbox. Group messages addressed
-  to either configured 5-character group name (space padded to the 9-character
-  APRS addressee field) are adopted as `GRP1`/`GRP2`.
+- `BLNnNAME :text` is the APRS 1.30 group-bulletin format: `n` is one digit
+  and `NAME` is up to 5 characters padded with spaces to five (the 9-character
+  addressee is `BLN` + digit + 5-character group). It is adopted only when
+  those 5 group characters equal `GRP BLN1` or `GRP BLN2`; otherwise it is not
+  put in the inbox. A bare message whose addressee is a group name is not a
+  group bulletin and is not adopted (the non-standard `GRP1`/`GRP2` handling
+  from 1.29 was removed in 1.30; old inbox entries of that kind are discarded
+  when loading the state record).
 - Only individual messages to our call sign are acknowledged. Bulletins,
-  announcements, group bulletins, group messages, unmatched groups, `ALL`,
-  `QST`, `CQ` and NWS (`NWS-xxxxx`, not adopted) are never acknowledged.
+  announcements, group bulletins, unmatched group bulletins, `ALL`, `QST`,
+  `CQ` and NWS (`NWS-xxxxx`, not adopted) are never acknowledged.
 - Notification settings: `BLN NOTIF` and `ANN NOTIF` are ON by default.
   Configuring `GRP BLN1`/`GRP BLN2` implies their group notifications are ON;
   an all-space group name shows as `-----` and disables that group. Individual
   messages always notify. When enabled, a notification shows the note on the
-  main screen (`BLN3 FROM ...`, `ANNQ FROM ...`, `GBLN4 FROM ...`,
-  `GRP1 FROM ...`), wakes the screen with the envelope and beeps; disabled
+  main screen (`BLN3 FROM ...`, `ANNQ FROM ...`, `GBLN4 FROM ...`), wakes the
+  screen with the envelope and beeps; disabled
   types are still stored in the inbox without waking or beeping.
 
 Alert and emergency detection covers the formal APRS 1.2 markers (Mic-E
@@ -216,8 +219,8 @@ the state record, not in the old `OPT_KEY` byte.
 
 `python3 aprs/tests/run.py /path/to/firmware` builds `aprs/tests/aprs_pkt_host.c`
 against a clean firmware checkout and checks the general bulletin/announcement,
-group bulletin match, group message addressee, reply-ACK number and alert/
-emergency marker classification.
+group bulletin classification, that a bare group addressee remains an ordinary
+message, the reply-ACK number and alert/emergency marker classification.
 
 ## Position guard (1.25)
 

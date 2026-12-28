@@ -7,7 +7,7 @@
 #include "radio/aprs.h"
 
 #define APRS_BOX_N   16u                 /* bounded inbox entries kept in scratch and app storage */
-#define APRS_GRP_LEN 5u                  /* group bulletin / group message name, space padded */
+#define APRS_GRP_LEN 5u                  /* group bulletin name, space padded */
 
 #define APRS_X_EMERGENCY 0x01u           /* Mic-E Emergency, \! symbol, !EMERGENCY! text */
 #define APRS_X_ALERT     0x02u           /* !ALERT! text */
@@ -20,8 +20,7 @@ enum {
 	APRS_K_REJ,
 	APRS_K_BULLETIN,                     /* :BLNn     :text (general bulletin) */
 	APRS_K_ANNOUNCE,                     /* :BLNx     :text (announcement) */
-	APRS_K_GROUP_BULLETIN,               /* :BLNnNAME :text */
-	APRS_K_GROUP_MSG                     /* addressed to a configured group name (set by the app) */
+	APRS_K_GROUP_BULLETIN                /* :BLNnNAME :text */
 };
 
 typedef struct {
@@ -35,7 +34,5 @@ typedef struct {
 /* Like APRS_Describe, with the raw message addressee, message class and emergency flags. */
 bool APRS_DescribeEx(const char *tnc2, const char *me, AprsHeard_t *h, AprsInfo_t *inf);
 
-/* True when raw 9-character addressee `to` is the configured 5-character group name padded with spaces. */
-bool APRS_GroupMatch(const char *to, const char *grp);
 
 #endif
