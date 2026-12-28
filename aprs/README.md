@@ -260,7 +260,16 @@ core monitor can keep the link advertised as documented in
 [gps_ble/README.md](gps_ble/README.md). The link is also stopped at the start
 and end of every APRS transmission (`tx_frame`).
 
-## Firmware PRs related to this work
+## Firmware PRs and verification
 
 - Reply-ACK message number preservation:
-  https://github.com/MegaTheLEGEND/Open-UV5R-Mini/pull/266
+  https://github.com/MegaTheLEGEND/Open-UV5R-Mini/pull/266 — **merged** in
+  upstream firmware **v1.0.28**. `src/radio/aprs.c` in 1.0.28 keeps the full
+  1-5 character message number (including `MM}AA` / `MM}`), so the app's ACK
+  copies it exactly; `tests/aprs_host.py` on 1.0.28 reports `PASS`. A radio
+  updated to 1.0.28 was confirmed with `!ping` (`v1.0.28-web-...`). The on-air
+  reply-ACK bench check is pending because the HackRF/PortaPack was not
+  connected when the firmware check was run.
+- Background mode on the other side (APRS on B while A is channel/VFO):
+  https://github.com/MegaTheLEGEND/Open-UV5R-Mini/pull/267 — still draft/RFC;
+  1.0.28 still runs only `s_mode[s_active]` and pauses dual watch for a mode.
