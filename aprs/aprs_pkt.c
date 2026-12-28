@@ -372,7 +372,10 @@ static void message(AprsHeard_t *h, const char *from)
 	if ((unsigned)(s - from) < sizeof h->text)
 		t[s - from] = 0;
 	s++;
-	while (n < 5u && *s && *s != '}')
+	/* Keep the whole 1-5 character message number, including the reply-ack form
+	 * "MM}AA" (or "MM}"), so the acknowledgement copies it exactly (APRS 1.2
+	 * chapter 14, "New Message Number Format (December 1999)", steps 4-5). */
+	while (n < 5u && *s)
 		h->seq[n++] = *s++;
 	h->seq[n] = 0;
 }

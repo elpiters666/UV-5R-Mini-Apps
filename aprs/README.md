@@ -1,9 +1,9 @@
 # APRS — receive, background mode, APRS conformance and bench verification
 
-This page documents APRS 1.8 (the fork's internal 1.24–1.27 iterations are
+This page documents APRS 1.9 (the fork's internal 1.24–1.28 iterations are
 squashed into this version): the receive path changes, the HackRF bench
 tests, the background `MODULATION = APRS` mode, APRS format conformance, message
-retries, alert/emergency, pending messages, BLE quiet gating, symbol names, the
+retries, reply-ACK message numbers, alert/emergency, pending messages, BLE quiet gating, symbol names, the
 dual-watch (A/B) feasibility analysis, the task-bar notification behaviour and
 the Android background GPS configuration.
 
@@ -54,6 +54,7 @@ Verified in the tests:
 | APRS 1.24 background mode | Main screen in VFO at 144.390 with `APRS W L`; message from `N0CALL-3` showed note `MSG FROM N0CALL-3` and the radio's auto-ACK was decoded by HackRF; status from `N0CALL-4` showed `N0CALL-4 STATUS` on the main screen bottom line. |
 | APRS 1.25 background mode, BLE ON | Message from `N0CALL-5` was kept across the background-to-app hand-over: the APRS app opened directly on `TEST MESSAGE` with its age; BLE quiet gating left the background receiver working. |
 | APRS background + app round trip | HackRF message on 144.390 (60-flag preamble, 8 kHz deviation, gain 15) into background mode: radio showed `MSG FROM N0CALL-2`, auto-ACK `:ack10` was decoded by HackRF, and opening APRS restored the pending message `BG TEST 2`. A radio-composed message `1234{01` (app foreground, 430.930) was captured by HackRF; HackRF returned `:ack01` and the radio changed from `SENT, NO ANSWER YET` to `IT WAS RECEIVED`. |
+| APRS reply-ACK (firmware 1.0.28) | HackRF sent `:N0CALL-1 :REPLY ACK{AB}07` on 144.390 into background mode; radio replied `N0CALL-1>APZUV5,WIDE1-1,WIDE2-1::N0CALL-2 :ackAB}07` (whole `{AB}07` message number copied into the ACK) and showed `MSG FROM N0CALL-2`. The parser keeps the full reply-ack `MM}AA` form per APRS 1.2 chapter 14. |
 
 Bench parameters that worked: 144.390 MHz, 2.4 MS/s HackRF sample rate, TX
 deviation about 8 kHz (5 kHz also worked) and TX gain about 10–15 dB. A

@@ -1,7 +1,7 @@
 {
   "name": "APRS",
   "title": "APRS",
-  "version": "1.8",
+  "version": "1.9",
   "category": "Digital",
   "description": "Sends your position, lists the stations it hears, and sends and reads messages, repeating them until they are answered. Alert and emergency beacons on keys 3 and 4. A paired phone can send position updates over Bluetooth LE ($GPS,lat,lon or NMEA). REGION has APRS frequency presets by country. Or set MODULATION to APRS: the main screen shows each station heard, takes messages and sends your beacon.",
   "system": "1.0.22",
@@ -10,7 +10,7 @@
     "aprs.c",
     "aprs_pkt.c"
   ],
-  "news": "1.8: background MODULATION=APRS receive verified, pending messages kept across background-to-app open, message retries until ACK or timeout, no-position beacon guard, keys 3/4 and ALERT setting for !ALERT!/!EMERGENCY! beacons with confirmation screen, BLE paused while the radio is busy, APRS symbol names in words, 0xFFFC sync, WIDE FM at start, two-stream decoder with immediate re-arm, BLE GPS options ($GPS/NMEA, SAVE POS) and ISO 3166-1 frequency templates.",
+  "news": "1.9: reply-ACK keeps the full 1-5 character message number (MM}AA) so the acknowledgement copies it exactly; 1.8: background MODULATION=APRS receive verified, pending messages kept across background-to-app open, message retries until ACK or timeout, no-position beacon guard, keys 3/4 and ALERT setting for !ALERT!/!EMERGENCY! beacons with confirmation screen, BLE paused while the radio is busy, APRS symbol names in words, 0xFFFC sync, WIDE FM at start, two-stream decoder with immediate re-arm, BLE GPS options ($GPS/NMEA, SAVE POS) and ISO 3166-1 frequency templates.",
   "warning": "Experimental. BLE GPS updates need a phone paired with the radio.",
   "needs": "APP_Background",
   "picture": "aprs.png"
