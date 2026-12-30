@@ -1,7 +1,7 @@
 # APRS app
 
 This page documents the APRS app for Open-UV5R-Mini (module `APRS`, id `6`),
-the current version **1.40** and the historical changes that lead to it. It
+the current version **1.41** and the historical changes that lead to it. It
 covers receive/background operation, individual messages and ACKs, the bounded
 inbox (general bulletins, announcements, configured group bulletins and
 alerts/emergencies), settings, BLE GPS, APRS format conformance, the HackRF
@@ -9,7 +9,7 @@ bench and tests.
 
 ## Contents
 
-- [Current status (APRS 1.40)](#current-status-aprs-140)
+- [Current status (APRS 1.41)](#current-status-aprs-141)
 - [Version history](#version-history)
 - [Fork development and MegaTheLEGEND releases](#fork-development-and-megatthelegend-releases)
 - [Settings and keys](#settings-and-keys)
@@ -30,20 +30,25 @@ bench and tests.
 - [Firmware PRs and verification](#firmware-prs-and-verification)
 - [Privacy and placeholders](#privacy-and-placeholders)
 
-## Current status (APRS 1.40)
+## Current status (APRS 1.41)
 
-Latest app build: **29,640 bytes**, module version `0x128` (1.40), installed
-on a UV-5R Mini with firmware **v1.0.28**. Host parser tests pass. The fast
-text renderer draws a whole line in one LCD window (one
-`ST7735S_SetWindow`/`ST7735S_End` per line); the 5x7 glyph table (320 bytes) is
-copied from the app image to scratch RAM at start, so drawing reads glyphs from
-RAM instead of program flash. Settings row scrolling no longer redraws the title
-(only after FREQ/REGION changes); a targeted row redraw completes all requested
-rows in one tick (up to 9) and a full content redraw advances up to 3 rows per
-tick. Reception decoding is unchanged: the BLE/GPS link and the drawing gate are
-held off only for a real carrier, TX, or a confirmed preamble/frame (several
-flag pairs within 150 ms); isolated noise flag pairs no longer cycle the BLE
-controller (slow start/stop, toggling logo) or freeze the screen.
+Latest app build: **28,716 bytes**, module version `0x129` (1.41), built
+against UV-5R Mini firmware **v1.0.28** (radio bench pending after the serial
+cable was disconnected). Host parser tests pass. The fast text renderer draws
+a whole line in one LCD window (one `ST7735S_SetWindow`/`ST7735S_End` per line),
+folds each character once, has no per-pixel division and fills the blank 8th
+glyph row in one `ST7735S_FillRect`; the 5x7 glyph table (320 bytes) is copied
+from the app image to scratch RAM at start. Settings row scrolling no longer
+redraws the title (only after FREQ/REGION changes); targeted row redraw
+completes all requested rows in one tick (up to 9) and full content redraw
+advances up to 3 rows per tick. Station distances/bearings are cached per
+station until our position or miles setting changes; symbol and region tables
+are packed without pointer arrays; the inbox record uses 48-byte text and a
+tight scratch layout (with legacy-record migration), saving 924 bytes of app
+image vs 1.40. Reception decoding is unchanged: the BLE/GPS link and drawing
+gate are held off only for a real carrier, TX, or a confirmed preamble/frame
+(several flag pairs within 150 ms); isolated noise flag pairs do not cycle the
+BLE controller or freeze the screen.
 
 What works in the current version:
 
@@ -81,7 +86,7 @@ What works in the current version:
   confirmation. 1.40 only counts a confirmed preamble/frame (several flag pairs
   in 150 ms), carrier or TX as busy, so the BLE controller stays stable on an
   idle/noisy channel instead of restarting on every noise flag pair.
-- **Key responsiveness (1.34–1.40)**: the screen redraw is split into small
+- **Key responsiveness (1.34–1.41)**: the screen redraw is split into small
   pieces (one row or line per APRS tick; a full clear is 2 bands, then the
   title, then rows); list/message/settings selection and text edits redraw only
   the changed rows (targeted step mask), with a full content redraw fallback
@@ -91,7 +96,10 @@ What works in the current version:
   targeted rows in one tick (up to 9) and advances a full content redraw up to 3
   rows per tick; 1.40 filters the activity check so isolated noise flag pairs no
   longer toggle the BLE link or hold the redraw, while real carrier/TX/confirmed
-  preamble/frame still protect the 32-word FSK raw FIFO. The foreground
+  preamble/frame still protect the 32-word FSK raw FIFO; 1.41 removes per-pixel
+  division/folding from `text_line`, fills the 8th row with one FillRect, caches
+  station distance/bearing, packs symbol/region tables, shrinks inbox text to
+  48 bytes and tightens the scratch layout (with legacy state migration). The foreground
   state/flash save waits for 1 s without keys and no active drawing; the
   background scratch record keeps its checksum.
 
@@ -103,7 +111,8 @@ documented as working in this README.
 
 | Version | State | Main changes | Evidence |
 |---|---|---|---|
-| **1.40** | **Current** | Activity guard counts only a confirmed preamble/frame (multiple flag pairs in 150 ms), carrier or TX; isolated noise flag pairs no longer cycle BLE start/stop or block redraw; reception decoding unchanged | Host tests + radio idle/frame bench |
+| **1.41** | **Current** | Space/speed pass: `text_line` without per-pixel division/fold + FillRect 8th row; cached APRS_Distance; packed symbol/region tables; inbox text 48 bytes, tighter scratch layout with legacy state migration; build 28,716 bytes (−924 vs 1.40) | Host tests + build; radio bench pending |
+| 1.40 | Superseded | Activity guard counts only a confirmed preamble/frame (multiple flag pairs in 150 ms), carrier or TX; isolated noise flag pairs no longer cycle BLE start/stop or block redraw; reception decoding unchanged | Host tests + radio idle/frame bench |
 | 1.39 | Superseded | Targeted row redraw completes all requested rows in one tick (up to 9); full content redraw advances up to 3 rows per tick; settings scroll title fix from 1.38; RX gate unchanged | Host tests + radio screen |
 | 1.38 | Superseded | Settings scroll no longer redraws the title (only after FREQ/REGION edits) and targeted row redraw draws 3 rows per tick; RX drawing gate unchanged/restored | Host tests + radio screen |
 | 1.37 | Superseded | Glyph table copied to scratch RAM at start (drawing reads RAM, no flash access for text); its row-redraw-during-RX experiment was reverted in 1.38 | Host tests + radio screen |
@@ -136,7 +145,7 @@ into the next release when a PR is opened. The mapping is:
 
 | Fork internal versions | MegaTheLEGEND release | Status |
 |---|---|---|
-| 1.9 and 1.28–1.40 | APRS 1.9 | PR [#85](https://github.com/MegaTheLEGEND/UV-5R-Mini-Apps/pull/85) from `upstream/main` (open) |
+| 1.9 and 1.28–1.41 | APRS 1.9 | PR [#85](https://github.com/MegaTheLEGEND/UV-5R-Mini-Apps/pull/85) from `upstream/main` (open) |
 | 1.24–1.27 | APRS 1.8 | Merged upstream via PR #79 |
 | 1.8 | APRS 1.8 | Base release |
 
@@ -507,6 +516,7 @@ placeholders; no alert/emergency frames were transmitted in the bench tests):
 
 | Version | Test | Result |
 |---|---|---|
+| 1.41 | Space/speed pass | Host parser tests (incl. packed symbol tables) pass; Node build 28,716 bytes ver 0x129 crc EF4FF2F3 (−924 bytes vs 1.40); no radio bench yet (serial cable disconnected); legacy STATE_KEY migration added |
 | 1.40 | BLE stable / noise flag filter | Build 29,640 bytes ver 0x128 (crc 7CB1DACA) installed; host tests pass; 60 s idle with BLE ON produced no busy triggers/icon toggles; a real HackRF frame (preamble 120) decoded while the BLE link was on; rapid 15-key settings scroll rendered the correct rows with a steady BT icon |
 | 1.40 | Message reception / ACK TX | Individual test messages `PRUEBA RX 61{61` ... `103{103` addressed to `<configured>` entered the inbox; HackRF decoded ACKs `<configured>>APZUV5,WIDE1-1,WIDE2-1::P2DEMO-2 :ack61` (also 62,63,71,72,81,83,84,92,93,101,103 and retries 102,104). A few first attempts were not decoded on the bench with BLE ON and OFF alike; resending the identical frame was received and ACKed. No alert/emergency frames sent. |
 | 1.39 | Menu movement batching | Build 29,472 bytes ver 0x127 (crc 6C669793) installed; host tests pass; targeted rows completed in one tick (up to 9), full content 3 rows/tick; RX gate unchanged |
@@ -541,8 +551,9 @@ python3 aprs/tests/run.py /path/to/firmware/checkout
 
 `aprs/tests/aprs_pkt_host.c` checks general bulletin/announcement
 classification, group-bulletin fields, that a bare group addressee remains an
-ordinary message, reply-ACK number handling and the alert/emergency markers
-(Mic-E Emergency, `\!`, `!ALERT!`/`!EMERGENCY!`). The app is built with the
+ordinary message, reply-ACK number handling, alert/emergency markers
+(Mic-E Emergency, `\!`, `!ALERT!`/`!EMERGENCY!`) and the packed symbol-name
+tables (primary, alternate, overlay, compressed overlay and out-of-range). The app is built with the
 firmware's Node/WebAssembly builder against a clean Open-UV5R-Mini checkout.
 
 ## APRS data type screenshots
