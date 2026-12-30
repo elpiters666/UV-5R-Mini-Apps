@@ -1,7 +1,7 @@
 # APRS app
 
 This page documents the APRS app for Open-UV5R-Mini (module `APRS`, id `6`),
-the current version **1.41** and the historical changes that lead to it. It
+the current version **1.42** and the historical changes that lead to it. It
 covers receive/background operation, individual messages and ACKs, the bounded
 inbox (general bulletins, announcements, configured group bulletins and
 alerts/emergencies), settings, BLE GPS, APRS format conformance, the HackRF
@@ -9,7 +9,7 @@ bench and tests.
 
 ## Contents
 
-- [Current status (APRS 1.41)](#current-status-aprs-141)
+- [Current status (APRS 1.42)](#current-status-aprs-142)
 - [Version history](#version-history)
 - [Fork development and MegaTheLEGEND releases](#fork-development-and-megatthelegend-releases)
 - [Settings and keys](#settings-and-keys)
@@ -30,11 +30,12 @@ bench and tests.
 - [Firmware PRs and verification](#firmware-prs-and-verification)
 - [Privacy and placeholders](#privacy-and-placeholders)
 
-## Current status (APRS 1.41)
+## Current status (APRS 1.42)
 
-Latest app build: **28,716 bytes**, module version `0x129` (1.41), built
-against UV-5R Mini firmware **v1.0.28** (radio bench pending after the serial
-cable was disconnected). Host parser tests pass. The fast text renderer draws
+Latest app build: **28,600 bytes**, module version `0x12A` (1.42), installed
+on the UV-5R Mini with firmware **v1.0.28**. Live test passed after fixing a
+glyph-index overflow found during the install (T-Z); region table, rendering,
+settings and legacy state migration verified on the radio. Host parser tests pass. The fast text renderer draws
 a whole line in one LCD window (one `ST7735S_SetWindow`/`ST7735S_End` per line),
 folds each character once, has no per-pixel division and fills the blank 8th
 glyph row in one `ST7735S_FillRect`; the 5x7 glyph table (320 bytes) is copied
@@ -111,7 +112,8 @@ documented as working in this README.
 
 | Version | State | Main changes | Evidence |
 |---|---|---|---|
-| **1.41** | **Current** | Space/speed pass: `text_line` without per-pixel division/fold + FillRect 8th row; cached APRS_Distance; packed symbol/region tables; inbox text 48 bytes, tighter scratch layout with legacy state migration; build 28,716 bytes (−924 vs 1.40) | Host tests + build; radio bench pending |
+| **1.42** | **Current** | Compact region table: all IARU regions (`R1/R2/R3` VHF, `R1 UHF`) + only countries with a channel different from their region (BR, PY, UY, JP, CN, KR, TH, AU, NZ, AR UHF); old saved region indices normalize by frequency; build 28,600 bytes (−116 vs 1.41) | Host tests + build; live radio test pending |
+| 1.41 | Superseded | Space/speed pass: `text_line` without per-pixel division/fold + FillRect 8th row; cached APRS_Distance; packed symbol/region tables; inbox text 48 bytes, tighter scratch layout with legacy state migration; build 28,716 bytes (−924 vs 1.40) | Host tests + build; radio bench pending |
 | 1.40 | Superseded | Activity guard counts only a confirmed preamble/frame (multiple flag pairs in 150 ms), carrier or TX; isolated noise flag pairs no longer cycle BLE start/stop or block redraw; reception decoding unchanged | Host tests + radio idle/frame bench |
 | 1.39 | Superseded | Targeted row redraw completes all requested rows in one tick (up to 9); full content redraw advances up to 3 rows per tick; settings scroll title fix from 1.38; RX gate unchanged | Host tests + radio screen |
 | 1.38 | Superseded | Settings scroll no longer redraws the title (only after FREQ/REGION edits) and targeted row redraw draws 3 rows per tick; RX drawing gate unchanged/restored | Host tests + radio screen |
@@ -146,7 +148,7 @@ into the next release when a PR is opened. The mapping is:
 | Fork internal versions | MegaTheLEGEND release | Status |
 |---|---|---|
 | 1.9 and 1.28–1.40 | APRS 1.9 | Merged upstream via PR [#85](https://github.com/MegaTheLEGEND/UV-5R-Mini-Apps/pull/85); maintainer added `system: 1.0.26` (first system with a record over 256 bytes) |
-| 1.41 | APRS 1.10 | Local space/speed pass pending the next upstream PR |
+| 1.41–1.42 | APRS 1.10 | Local space/speed and compact region-table pass pending the next upstream PR |
 | 1.24–1.27 | APRS 1.8 | Merged upstream via PR #79 |
 | 1.8 | APRS 1.8 | Base release |
 
@@ -181,7 +183,7 @@ eight-row window (`MENU PICK`, `UP/DOWN` change, `EXIT DONE`):
 | Row | Values / default | Meaning |
 |---|---|---|
 | `FREQ` | frequency or `AUTO` | APRS frequency; `AUTO` uses the region template |
-| `REGION` | `AUTO <region>` or a listed country/band | APRS frequency template by ISO 3166-1 code |
+| `REGION` | `AUTO <region>`, all IARU regions (`R1/R2/R3` VHF, `R1 UHF`) or a country exception | APRS frequency template |
 | `CALL`, `SSID` | call sign, 0-15 | Source call sign (stored in the radio APRS config) |
 | `ICON` | `PERSON`, `CAR`, `HOUSE`, `BIKE`, `TRUCK`, `RV`, `BOAT`, `JEEP` | Position symbol |
 | `LAT`, `LON` | DDMM.mm and DDDMM.mm | Static position; `*` flips N/S or E/W |
@@ -517,6 +519,7 @@ placeholders; no alert/emergency frames were transmitted in the bench tests):
 
 | Version | Test | Result |
 |---|---|---|
+| 1.42 | Region table compacted | Build 28,600 bytes ver 0x12A (crc 2707D222) installed via serial on radio 1.40→1.42; host tests pass; region/exception table 270 vs 480 bytes (−210), net app −116 bytes; text renderer T-Z glyph overflow found and fixed before final install; legacy state preserved BLE/SAVE POS/ALERT/BLN/ANN/groups/LAT/LON; old REGION AR 144.390 normalized to R2 144.390; R1/R3 preview and cancel verified; radio left on 144.390/R2 |
 | 1.41 | Space/speed pass | Host parser tests (incl. packed symbol tables) pass; Node build 28,716 bytes ver 0x129 crc EF4FF2F3 (−924 bytes vs 1.40); no radio bench yet (serial cable disconnected); legacy STATE_KEY migration added |
 | 1.40 | BLE stable / noise flag filter | Build 29,640 bytes ver 0x128 (crc 7CB1DACA) installed; host tests pass; 60 s idle with BLE ON produced no busy triggers/icon toggles; a real HackRF frame (preamble 120) decoded while the BLE link was on; rapid 15-key settings scroll rendered the correct rows with a steady BT icon |
 | 1.40 | Message reception / ACK TX | Individual test messages `PRUEBA RX 61{61` ... `103{103` addressed to `<configured>` entered the inbox; HackRF decoded ACKs `<configured>>APZUV5,WIDE1-1,WIDE2-1::P2DEMO-2 :ack61` (also 62,63,71,72,81,83,84,92,93,101,103 and retries 102,104). A few first attempts were not decoded on the bench with BLE ON and OFF alike; resending the identical frame was received and ACKed. No alert/emergency frames sent. |

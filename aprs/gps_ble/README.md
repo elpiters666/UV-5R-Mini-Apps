@@ -29,11 +29,12 @@ core monitor does not run its own advertising beside the app.
 
 ## Frequency templates
 
-The `REGION` setting cycles through APRS frequency templates labelled with the ISO 3166-1 alpha-2 country code and the
-frequency. `AUTO` follows the radio's REGION item. VHF (2 m): US/CA/MX/AR/BO/CL/CO/PE 144.390 (BO and PE use the
-Region 2 default; they have no listed national channel), UY/PY 144.930, BR 145.570, GB/DE/FR/ES/IT/NL/PL/RU/ZA 144.800,
-JP 144.660, CN 144.640, KR 144.620, TH 145.525, AU 145.175, NZ 144.575. UHF (70 cm), where a channel exists:
-AR 430.930 (ENACOM), EU 432.500 (IARU R1), JP 431.040, AU 439.100, NZ 432.575. Choosing a template sets `FREQ`.
+The `REGION` setting cycles through APRS frequency templates: all three IARU region defaults (R1 144.800,
+R2 144.390, R3 144.800 on VHF; R1 432.500 on UHF) and only the countries whose national channel differs from their
+region default: BR 145.570, PY 144.930, UY 144.930, JP 144.660, CN 144.640, KR 144.620, TH 145.525, AU 145.175,
+NZ 144.575, plus AR 430.930, JP 431.040, AU 439.100 and NZ 432.575 on UHF. Argentina VHF uses the Region 2 144.390
+default. `AUTO` follows the radio's REGION item. Choosing a template sets `FREQ`; a saved old country index is
+normalized to the matching region/exception entry by its stored frequency.
 
 ## Bandwidth and receive
 

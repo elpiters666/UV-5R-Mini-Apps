@@ -115,30 +115,18 @@ enum { S_FREQ, S_REGION, S_CALL, S_SSID, S_ICON, S_LAT, S_LON, S_BEACON, S_MODE,
  * exists: IARU R1 432.500 (EU), IARU R1 432.500 also NL after 430.5125 was phased out,
  * JARL 431.040 (JP), 439.100 (AU), 432.575 (NZ) and ENACOM 430.930 (AR). Kept as the
  * frequency in FREQ_KEY. */
-enum { R_AUTO };
-/* iso is only checked for US ("US " prefix) in miles(); the label is shown in the settings row. */
+enum { R_AUTO, R_R1, R_R2, R_R3, R_R1UHF };
+/* Regions (all three IARU regions for VHF and the IARU R1 UHF channel) plus only the
+ * countries whose national channel differs from their region's default. */
 static const char REGION_LABEL[][11] = {
 	"AUTO",
-	"US 144.390",
-	"CA 144.390",
-	"MX 144.390",
-	"AR 144.390",
-	"BO 144.390",
+	"R1 144.800",
+	"R2 144.390",
+	"R3 144.800",
+	"R1 432.500",
 	"BR 145.570",
-	"CL 144.390",
-	"CO 144.390",
-	"PE 144.390",
 	"PY 144.930",
 	"UY 144.930",
-	"GB 144.800",
-	"DE 144.800",
-	"FR 144.800",
-	"ES 144.800",
-	"IT 144.800",
-	"NL 144.800",
-	"PL 144.800",
-	"RU 144.800",
-	"ZA 144.800",
 	"JP 144.660",
 	"CN 144.640",
 	"KR 144.620",
@@ -146,33 +134,19 @@ static const char REGION_LABEL[][11] = {
 	"AU 145.175",
 	"NZ 144.575",
 	"AR 430.930",
-	"EU 432.500",
 	"JP 431.040",
 	"AU 439.100",
 	"NZ 432.575",
 };
 static const uint32_t REGION_FREQ[] = {
 	0u,
+	14480000u,
 	14439000u,
-	14439000u,
-	14439000u,
-	14439000u,
-	14439000u,
+	14480000u,
+	43250000u,
 	14557000u,
-	14439000u,
-	14439000u,
-	14439000u,
 	14493000u,
 	14493000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
-	14480000u,
 	14466000u,
 	14464000u,
 	14462000u,
@@ -180,7 +154,6 @@ static const uint32_t REGION_FREQ[] = {
 	14517500u,
 	14457500u,
 	43093000u,
-	43250000u,
 	43104000u,
 	43910000u,
 	43257500u,
@@ -347,6 +320,16 @@ static uint8_t region_from_freq(uint32_t f)   /* R_AUTO, a REGIONS index, or 0xF
 static uint8_t region_of_freq(void)       /* the chosen template, kept when frequencies repeat */
 {
 	return s_region;
+}
+
+/* normalize a saved region index to the current region/exception table by its frequency */
+static uint8_t region_norm(uint32_t freq, uint8_t region)
+{
+	if (!freq)
+		return R_AUTO;
+	if (region < R_N && REGION_FREQ[region] == freq)
+		return region;
+	return region_from_freq(freq);
 }
 
 static uint32_t aprs_freq(void)          /* 10 Hz units */
@@ -572,7 +555,13 @@ static void state_load(void)
 		s_state_dirty = 1;
 	s_opt = (uint8_t)(p->opt & OPT_MASK);
 	s_freq = p->freq;
-	s_region = p->region;
+	s_region = region_norm(p->freq, p->region);
+	if (s_region != p->region) {
+		p->region = s_region;
+		p->crc = 0;
+		p->crc = state_hash(p);
+		s_state_dirty = 1;
+	}
 	for (unsigned g = 0; g < 2u; g++)
 		for (unsigned i = 0; i < APRS_GRP_LEN; i++)
 			s_grp[g][i] = (p->grp[g][i] >= 'A' && p->grp[g][i] <= 'Z') ||
@@ -672,7 +661,9 @@ static bool miles(void)
 		return TXLOCK_Region() == REGION_US;
 	if (r == R_AUTO)
 		return TXLOCK_Region() == REGION_US;
-	return REGION_LABEL[r][0] == 'U' && REGION_LABEL[r][1] == 'S' && REGION_LABEL[r][2] == ' ';
+	/* Region 2 keeps the US unit only when the radio's own region is US; other Region 2
+	 * countries and all other templates use km. */
+	return r == R_R2 && TXLOCK_Region() == REGION_US;
 }
 
 static uint32_t every_ms(void) { return (uint32_t)s_c.every * 600000u; }
@@ -1214,7 +1205,7 @@ static void font_use_ram(void)
 
 static void text_line(uint8_t x, uint8_t y, const char *s, uint8_t cols, uint16_t fg, uint16_t bg)
 {
-	uint8_t gi[21];                     /* font offset of each character (folded once, no per-pixel division) */
+	uint8_t gi[21];                     /* glyph index 0..63 (folded once, no per-pixel division) */
 	uint8_t w = (uint8_t)(cols * 6u);
 
 	if (!cols)
@@ -1225,12 +1216,12 @@ static void text_line(uint8_t x, uint8_t y, const char *s, uint8_t cols, uint16_
 			ch = (uint8_t)(ch - 32u);
 		if (ch < ' ' || ch > '_')
 			ch = '?';
-		gi[i] = (uint8_t)((ch - ' ') * 5u);
+		gi[i] = (uint8_t)(ch - ' ');
 	}
 	ST7735S_SetWindow(x, y, w, 7u);
 	for (uint8_t row = 0; row < 7u; row++) {
 		for (uint8_t i = 0; i < cols; i++) {
-			const uint8_t *g = s_font + gi[i];
+			const uint8_t *g = s_font + (unsigned)gi[i] * 5u;
 			ST7735S_PushPixel((g[0] >> row) & 1u ? fg : bg);
 			ST7735S_PushPixel((g[1] >> row) & 1u ? fg : bg);
 			ST7735S_PushPixel((g[2] >> row) & 1u ? fg : bg);
