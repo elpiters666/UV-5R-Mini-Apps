@@ -81,7 +81,10 @@ unsigned APRS_BuildBeaconAlert(const AprsConf_t *c, const char *prefix, bool eme
 typedef struct {
 	AprsHeard_t h;
 	uint32_t    t;                       /* gAppsUptimeMs when last heard */
+	uint32_t    dist;                    /* cached APRS_Distance tenths */
+	uint16_t    brg;                     /* cached bearing */
 	uint8_t     count;
+	uint8_t     dgen;                    /* generation of dist/brg; 0 = not computed */
 } Heard_t;
 
 enum { V_LIST, V_DETAIL, V_MSG, V_READ, V_TYPE, V_SET, V_EDIT, V_CONFIRM };   /* V_TYPE: a field of V_MSG */
@@ -113,43 +116,76 @@ enum { S_FREQ, S_REGION, S_CALL, S_SSID, S_ICON, S_LAT, S_LON, S_BEACON, S_MODE,
  * JARL 431.040 (JP), 439.100 (AU), 432.575 (NZ) and ENACOM 430.930 (AR). Kept as the
  * frequency in FREQ_KEY. */
 enum { R_AUTO };
-static const struct { const char *iso, *label; uint32_t freq; } REGIONS[] = {
-	{ "AUTO", "AUTO",       0u },
-	/* VHF, 2 m */
-	{ "US",   "US 144.390", 14439000u },
-	{ "CA",   "CA 144.390", 14439000u },
-	{ "MX",   "MX 144.390", 14439000u },
-	{ "AR",   "AR 144.390", 14439000u },
-	{ "BO",   "BO 144.390", 14439000u },      /* Region 2 default, not listed separately */
-	{ "BR",   "BR 145.570", 14557000u },
-	{ "CL",   "CL 144.390", 14439000u },
-	{ "CO",   "CO 144.390", 14439000u },
-	{ "PE",   "PE 144.390", 14439000u },      /* Region 2 default, not listed separately */
-	{ "PY",   "PY 144.930", 14493000u },
-	{ "UY",   "UY 144.930", 14493000u },
-	{ "GB",   "GB 144.800", 14480000u },
-	{ "DE",   "DE 144.800", 14480000u },
-	{ "FR",   "FR 144.800", 14480000u },
-	{ "ES",   "ES 144.800", 14480000u },
-	{ "IT",   "IT 144.800", 14480000u },
-	{ "NL",   "NL 144.800", 14480000u },
-	{ "PL",   "PL 144.800", 14480000u },
-	{ "RU",   "RU 144.800", 14480000u },
-	{ "ZA",   "ZA 144.800", 14480000u },
-	{ "JP",   "JP 144.660", 14466000u },
-	{ "CN",   "CN 144.640", 14464000u },
-	{ "KR",   "KR 144.620", 14462000u },
-	{ "TH",   "TH 145.525", 14552500u },
-	{ "AU",   "AU 145.175", 14517500u },
-	{ "NZ",   "NZ 144.575", 14457500u },
-	/* UHF, 70 cm, where there is a channel */
-	{ "AR",   "AR 430.930", 43093000u },
-	{ "EU",   "EU 432.500", 43250000u },
-	{ "JP",   "JP 431.040", 43104000u },
-	{ "AU",   "AU 439.100", 43910000u },
-	{ "NZ",   "NZ 432.575", 43257500u },
+/* iso is only checked for US ("US " prefix) in miles(); the label is shown in the settings row. */
+static const char REGION_LABEL[][11] = {
+	"AUTO",
+	"US 144.390",
+	"CA 144.390",
+	"MX 144.390",
+	"AR 144.390",
+	"BO 144.390",
+	"BR 145.570",
+	"CL 144.390",
+	"CO 144.390",
+	"PE 144.390",
+	"PY 144.930",
+	"UY 144.930",
+	"GB 144.800",
+	"DE 144.800",
+	"FR 144.800",
+	"ES 144.800",
+	"IT 144.800",
+	"NL 144.800",
+	"PL 144.800",
+	"RU 144.800",
+	"ZA 144.800",
+	"JP 144.660",
+	"CN 144.640",
+	"KR 144.620",
+	"TH 145.525",
+	"AU 145.175",
+	"NZ 144.575",
+	"AR 430.930",
+	"EU 432.500",
+	"JP 431.040",
+	"AU 439.100",
+	"NZ 432.575",
 };
-#define R_N ((uint8_t)(sizeof REGIONS / sizeof REGIONS[0]))
+static const uint32_t REGION_FREQ[] = {
+	0u,
+	14439000u,
+	14439000u,
+	14439000u,
+	14439000u,
+	14439000u,
+	14557000u,
+	14439000u,
+	14439000u,
+	14439000u,
+	14493000u,
+	14493000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14480000u,
+	14466000u,
+	14464000u,
+	14462000u,
+	14552500u,
+	14517500u,
+	14457500u,
+	43093000u,
+	43250000u,
+	43104000u,
+	43910000u,
+	43257500u,
+};
+#define R_N ((uint8_t)(sizeof REGION_FREQ / sizeof REGION_FREQ[0]))
 
 static AprsConf_t s_c;
 static uint8_t    s_opt = OPT_DEFAULT;    /* OPT_* app options, kept in the state record */
@@ -203,11 +239,12 @@ static TextEntry_t s_te;                 /* the call sign being typed, or a mess
 
 /* messages (as TA1JS's UV-K5 firmware does them): one being written, the bounded inbox in scratch/state */
 #define TEXT_N   40u
+#define MSG_TEXT_LEN 48u               /* inbox entry text kept (UI sends 40; APRS standard up to 67) */
 #define ACK_MS   700u                    /* the other station's receiver needs a moment after its own transmission */
 #define MF_GRP1  0x10u                   /* Msg_t.flags: group bulletin slot 1 / 2 */
 #define MF_GRP2  0x20u
 typedef struct {
-	char     from[10], kind[7], text[68], seq[6];
+	char     from[10], kind[7], text[MSG_TEXT_LEN], seq[6];
 	uint32_t t;
 	uint8_t  read, flags;                /* flags: APRS_X_* and MF_GRP* */
 } Msg_t;
@@ -229,12 +266,17 @@ static char     s_ack_to[10], s_ack_seq[6];
 static uint16_t s_ack_ms;                /* until an acknowledgement goes out; 0 = none waits */
 
 /* The inbox, options and groups in a bounded checksummed record. Shared app RAM is cleared when the app opens
- * and the storage API refuses saves from a background tick, so one State_t lives at a fixed offset in the scratch
- * RAM already claimed by this app's receive decoder; it is copied to the app's own single flash record in the
- * foreground. A single key is used because APP_Save keeps one newest record and its key. */
+ * and the storage API refuses saves from a background tick, so one State_t lives right after the app's receive
+ * decoder in the scratch RAM; it is copied to the app's own single flash record in the foreground. A single key
+ * is used because APP_Save keeps one newest record and its key. */
+#define DX_MAX   332u                   /* longest frame kept, FCS included */
+typedef struct {
+	uint8_t  lvl, ones, ok;
+	uint16_t nb;                        /* bits collected since the last flag */
+	uint8_t  buf[DX_MAX];
+} Dx_t;
 #define STATE_MAGIC      0x41505253u    /* "APRS" */
-#define STATE_SCRATCH_OFF 1024u         /* after the two Dx_t receive streams at the start of scratch */
-#define FONT_SCRATCH_OFF  3072u         /* 320-byte 5x7 glyph table in RAM, after State_t */
+#define STATE_SCRATCH_OFF ((2u * (unsigned)sizeof(Dx_t) + 3u) & ~3u)   /* after the two Dx_t streams */
 typedef struct {
 	uint32_t magic, crc;
 	uint8_t  n, pad[3];
@@ -243,6 +285,23 @@ typedef struct {
 	char     grp[2][APRS_GRP_LEN];
 	Msg_t    m[APRS_BOX_N];
 } State_t;
+#define FONT_SCRATCH_OFF  ((STATE_SCRATCH_OFF + (unsigned)sizeof(State_t) + 3u) & ~3u)  /* 320-byte glyphs after State_t */
+
+/* Old STATE_KEY layout with the 68-byte inbox text: read once to migrate after the text size shrink. */
+typedef struct {
+	char     from[10], kind[7], text[68], seq[6];
+	uint32_t t;
+	uint8_t  read, flags;
+} LegacyMsg_t;
+typedef struct {
+	uint32_t magic, crc;
+	uint8_t  n, pad[3];
+	uint8_t  opt, region, rpad[2];
+	uint32_t freq;
+	char     grp[2][APRS_GRP_LEN];
+	LegacyMsg_t m[APRS_BOX_N];
+} LegacyState_t;
+#define LEGACY_SCRATCH_OFF 8192u        /* temporary old record area inside the 16 KB scratch */
 static uint8_t *s_scratch;              /* gScratch while this app holds it (set by the receive decoder) */
 static uint8_t  s_state_dirty;          /* foreground: app storage is older than the state record */
 static uint32_t s_state_try;            /* gAppsUptimeMs of the last foreground save attempt */
@@ -280,7 +339,7 @@ static uint8_t region_from_freq(uint32_t f)   /* R_AUTO, a REGIONS index, or 0xF
 	if (!f)
 		return R_AUTO;
 	for (unsigned i = 1; i < R_N; i++)
-		if (REGIONS[i].freq == f)
+		if (REGION_FREQ[i] == f)
 			return (uint8_t)i;
 	return 0xFFu;
 }
@@ -313,16 +372,43 @@ static State_t *state(void)
 	return s_scratch ? (State_t *)(void *)(s_scratch + STATE_SCRATCH_OFF) : 0;
 }
 
-static uint32_t state_hash(const State_t *p)
+static uint32_t hash_bytes(const void *data, unsigned n)
 {
-	const uint8_t *b = (const uint8_t *)p + 8u;
+	const uint8_t *b = data;
 	uint32_t h = 2166136261u;
 
-	for (unsigned i = 0; i < sizeof *p - 8u; i++) {
+	for (unsigned i = 0; i < n; i++) {
 		h ^= b[i];
 		h *= 16777619u;
 	}
 	return h;
+}
+
+static uint32_t state_hash(const State_t *p)
+{
+	return hash_bytes((const uint8_t *)p + 8u, sizeof *p - 8u);
+}
+
+/* bounded copy into an inbox text field (the stored text can be shorter than the packet's) */
+static void copy_text(char *d, const char *s, unsigned size)
+{
+	unsigned i = 0;
+
+	while (i + 1u < size && s[i]) {
+		d[i] = s[i];
+		i++;
+	}
+	d[i] = 0;
+}
+
+/* compare stored (possibly truncated) inbox text with a packet's text */
+static bool text_same(const char *a, const char *b)
+{
+	unsigned i = 0;
+
+	while (i + 1u < MSG_TEXT_LEN && a[i] && a[i] == b[i])
+		i++;
+	return i + 1u == MSG_TEXT_LEN || a[i] == b[i];
 }
 
 static bool state_valid(const State_t *p)
@@ -331,7 +417,7 @@ static bool state_valid(const State_t *p)
 		return false;
 	for (unsigned i = 0; i < p->n; i++)
 		if (p->m[i].read > 1 || p->m[i].from[9] || p->m[i].kind[6] ||
-		    p->m[i].text[67] || p->m[i].seq[5])
+		    p->m[i].text[MSG_TEXT_LEN - 1u] || p->m[i].seq[5])
 			return false;
 	return true;
 }
@@ -382,7 +468,8 @@ static void state_load(void)
 {
 	State_t *p;
 	const StorageFeature_t *st;
-	bool from_scratch, migrated = false;
+	uint32_t scratch_len = 0;
+	bool from_scratch, loaded, migrated = false;
 
 	if (!s_scratch) {
 		uint32_t len = 0;
@@ -393,14 +480,67 @@ static void state_load(void)
 			s_in = ((State_t *)(void *)(m + STATE_SCRATCH_OFF))->m;
 		}
 	}
+	(void)SCRATCH_Get(&scratch_len);
 	p = state();
 	if (!p)
 		return;
 	if (!s_in)
 		s_in = p->m;
 	from_scratch = state_valid(p);
+	loaded = from_scratch;
 	st = store();
-	if (!from_scratch && !(st && st->load(STATE_KEY, p, sizeof *p) == sizeof *p && state_valid(p))) {
+	if (!loaded && st) {
+		if (st->load(STATE_KEY, p, sizeof *p) == sizeof *p && state_valid(p))
+			loaded = true;
+		else if (s_scratch && scratch_len >= LEGACY_SCRATCH_OFF + sizeof(LegacyState_t)) {
+			LegacyState_t *old = (LegacyState_t *)(void *)(s_scratch + LEGACY_SCRATCH_OFF);
+
+			if (st->load(STATE_KEY, old, sizeof *old) == sizeof *old &&
+			    old->magic == STATE_MAGIC && old->n <= APRS_BOX_N &&
+			    old->crc == hash_bytes((const uint8_t *)old + 8u, sizeof *old - 8u)) {
+				bool ok = true;
+
+				for (unsigned i = 0; i < old->n; i++)
+					if (old->m[i].read > 1 || old->m[i].from[9] || old->m[i].kind[6] ||
+					    old->m[i].text[67] || old->m[i].seq[5])
+						ok = false;
+				if (ok) {
+					state_zero(p);
+					p->opt = (uint8_t)(old->opt & OPT_MASK);
+					p->region = old->region;
+					p->freq = old->freq;
+					for (unsigned g = 0; g < 2u; g++)
+						for (unsigned i = 0; i < APRS_GRP_LEN; i++)
+							p->grp[g][i] = old->grp[g][i];
+					p->n = old->n;
+					for (unsigned i = 0; i < old->n; i++) {
+						Msg_t *d = &p->m[i];
+						const LegacyMsg_t *o = &old->m[i];
+						unsigned k;
+
+						for (k = 0; k < 9u && o->from[k]; k++)
+							d->from[k] = o->from[k];
+						d->from[k] = 0;
+						for (k = 0; k < 6u && o->kind[k]; k++)
+							d->kind[k] = o->kind[k];
+						d->kind[k] = 0;
+						copy_text(d->text, o->text, sizeof d->text);
+						for (k = 0; k < 5u && o->seq[k]; k++)
+							d->seq[k] = o->seq[k];
+						d->seq[k] = 0;
+						d->t = o->t;
+						d->read = o->read;
+						d->flags = o->flags;
+					}
+					p->crc = 0;
+					p->crc = state_hash(p);
+					loaded = true;
+					migrated = true;
+				}
+			}
+		}
+	}
+	if (!loaded) {
 		uint32_t freq = 0;
 		uint8_t region = R_AUTO, opt = OPT_DEFAULT;
 
@@ -427,9 +567,9 @@ static void state_load(void)
 			for (unsigned i = 0; i < APRS_GRP_LEN; i++)
 				s_grp[g][i] = ' ';
 		state_sync_to(p);
-		if (migrated)
-			s_state_dirty = 1;
 	}
+	if (migrated)
+		s_state_dirty = 1;
 	s_opt = (uint8_t)(p->opt & OPT_MASK);
 	s_freq = p->freq;
 	s_region = p->region;
@@ -446,7 +586,7 @@ static void state_load(void)
 		for (unsigned i = 0; i < s_in_n; i++) {
 			p->m[i].from[9] = 0;
 			p->m[i].kind[6] = 0;
-			p->m[i].text[67] = 0;
+			p->m[i].text[MSG_TEXT_LEN - 1u] = 0;
 			p->m[i].seq[5] = 0;
 			if (p->m[i].t > gAppsUptimeMs)
 				p->m[i].t = gAppsUptimeMs;
@@ -532,7 +672,7 @@ static bool miles(void)
 		return TXLOCK_Region() == REGION_US;
 	if (r == R_AUTO)
 		return TXLOCK_Region() == REGION_US;
-	return REGIONS[r].iso[0] == 'U' && REGIONS[r].iso[1] == 'S' && !REGIONS[r].iso[2];
+	return REGION_LABEL[r][0] == 'U' && REGION_LABEL[r][1] == 'S' && REGION_LABEL[r][2] == ' ';
 }
 
 static uint32_t every_ms(void) { return (uint32_t)s_c.every * 600000u; }
@@ -541,6 +681,38 @@ static bool have_pos(void) { return s_gps_ok || s_c.lat || s_c.lon; }
 
 static int32_t my_lat(void) { return s_gps_ok ? s_gps_lat : s_c.lat; }
 static int32_t my_lon(void) { return s_gps_ok ? s_gps_lon : s_c.lon; }
+
+/* distance cache: our position / miles setting changes bump the generation */
+static uint8_t s_dist_gen = 1;
+static int32_t s_dist_lat, s_dist_lon;
+static uint8_t s_dist_miles, s_dist_ok;
+static uint8_t dist_gen_now(void)
+{
+	int32_t lat = my_lat(), lon = my_lon();
+	uint8_t mi = miles() ? 1u : 0u;
+
+	if (!s_dist_ok || lat != s_dist_lat || lon != s_dist_lon || mi != s_dist_miles) {
+		s_dist_lat = lat;
+		s_dist_lon = lon;
+		s_dist_miles = mi;
+		s_dist_ok = 1;
+		if (++s_dist_gen == 0u)
+			s_dist_gen = 1u;
+	}
+	return s_dist_gen;
+}
+static uint32_t heard_distance(Heard_t *e, uint16_t *brg)
+{
+	uint8_t g = dist_gen_now();
+
+	if (e->dgen != g) {
+		e->dist = APRS_Distance(s_dist_lat, s_dist_lon, e->h.lat, e->h.lon, s_dist_miles != 0, &e->brg);
+		e->dgen = g;
+	}
+	if (brg)
+		*brg = e->brg;
+	return e->dist;
+}
 
 static bool same(const char *a, const char *b)
 {
@@ -1042,26 +1214,33 @@ static void font_use_ram(void)
 
 static void text_line(uint8_t x, uint8_t y, const char *s, uint8_t cols, uint16_t fg, uint16_t bg)
 {
-	char p[21];
+	uint8_t gi[21];                     /* font offset of each character (folded once, no per-pixel division) */
 	uint8_t w = (uint8_t)(cols * 6u);
 
+	if (!cols)
+		return;
 	for (uint8_t i = 0; i < cols; i++) {
-		char ch = s && *s ? *s++ : ' ';
-		p[i] = ch;
+		uint8_t ch = s && *s ? (uint8_t)*s++ : (uint8_t)' ';
+		if (ch >= 'a' && ch <= 'z')
+			ch = (uint8_t)(ch - 32u);
+		if (ch < ' ' || ch > '_')
+			ch = '?';
+		gi[i] = (uint8_t)((ch - ' ') * 5u);
 	}
-	ST7735S_SetWindow(x, y, w, 8u);
-	for (uint8_t row = 0; row < 8u; row++) {
-		for (uint8_t col = 0; col < w; col++) {
-			uint8_t ci = (uint8_t)(col / 6u), cc = (uint8_t)(col % 6u);
-			char ch = p[ci];
-			if (ch >= 'a' && ch <= 'z')
-				ch = (char)(ch - 32);
-			if (ch < ' ' || ch > '_')
-				ch = '?';
-			ST7735S_PushPixel((cc < 5u && row < 7u && (s_font[((uint8_t)ch - ' ') * 5u + cc] >> row) & 1u) ? fg : bg);
+	ST7735S_SetWindow(x, y, w, 7u);
+	for (uint8_t row = 0; row < 7u; row++) {
+		for (uint8_t i = 0; i < cols; i++) {
+			const uint8_t *g = s_font + gi[i];
+			ST7735S_PushPixel((g[0] >> row) & 1u ? fg : bg);
+			ST7735S_PushPixel((g[1] >> row) & 1u ? fg : bg);
+			ST7735S_PushPixel((g[2] >> row) & 1u ? fg : bg);
+			ST7735S_PushPixel((g[3] >> row) & 1u ? fg : bg);
+			ST7735S_PushPixel((g[4] >> row) & 1u ? fg : bg);
+			ST7735S_PushPixel(bg);
 		}
 	}
 	ST7735S_End();
+	ST7735S_FillRect(x, (uint8_t)(y + 7u), w, 1u, bg);   /* the 8th row is always background */
 }
 
 static void line(uint8_t y, const char *t, uint16_t fg)
@@ -1106,7 +1285,7 @@ static void draw_list_step(unsigned step)
 		unsigned r = step - 1u;
 		bool on = r < s_n && r == s_sel;
 		uint16_t bg = on ? COLOR_ACCENT : COLOR_BG;
-		const Heard_t *e = &s_heard[r];
+		Heard_t *e = &s_heard[r];
 
 		for (o = b; o < b + 21; o++)
 			*o = ' ';
@@ -1120,8 +1299,8 @@ static void draw_list_step(unsigned step)
 			for (unsigned k = 0; k < 5u && e->h.kind[k]; k++)
 				b[10u + k] = e->h.kind[k];
 			if (e->h.has_pos && have_pos()) {
-				o = dist_text(v, APRS_Distance(my_lat(), my_lon(), e->h.lat, e->h.lon, miles(), 0));
-				put(o, miles() ? "MI" : "KM");
+				o = dist_text(v, heard_distance(e, 0));
+				put(o, s_dist_miles ? "MI" : "KM");
 			} else
 				age_text(v, gAppsUptimeMs - e->t);
 			while (v[n])
@@ -1465,7 +1644,7 @@ static void set_value(char *o, unsigned row)
 		} else if (r == 0xFFu)
 			put(o, "CUSTOM");
 		else
-			put(o, REGIONS[r].label);
+			put(o, REGION_LABEL[r]);
 		break;
 	}
 	case S_CALL:   put(o, s_c.call[0] ? s_c.call : "NOT SET"); break;
@@ -2045,11 +2224,11 @@ static void inbox_add(const char *from, const char *kind, const char *text,
 	for (unsigned i = s_in_n - 1u; i; i--)
 		s_in[i] = s_in[i - 1u];
 	m = &s_in[0];
-	m->from[9] = m->kind[6] = m->text[67] = m->seq[5] = 0;
+	m->from[9] = m->kind[6] = m->text[MSG_TEXT_LEN - 1u] = m->seq[5] = 0;
 	m->from[0] = m->kind[0] = m->text[0] = m->seq[0] = 0;
 	put(m->from, from);
 	put(m->kind, kind);
-	put(m->text, text);
+	copy_text(m->text, text, sizeof m->text);
 	put(m->seq, seq);
 	m->t = gAppsUptimeMs;
 	m->read = 0;
@@ -2148,7 +2327,7 @@ static void message(const AprsHeard_t *h, uint8_t flags)
 	}
 	for (i = 0; i < s_in_n && s_in; i++)
 		if (msg_is_msg(&s_in[i]) && same(s_in[i].from, h->from) &&
-		    seq_mm_same(s_in[i].seq, h->seq) && same(s_in[i].text, h->text))
+		    seq_mm_same(s_in[i].seq, h->seq) && text_same(s_in[i].text, h->text))
 			return;                      /* heard already (a digipeater's copy, or sent again) */
 	inbox_add(h->from, "MSG ME", h->text, h->seq, flags);
 	if (s_in)
@@ -2225,10 +2404,10 @@ static bool handle_inbox_message(const AprsHeard_t *h, const AprsInfo_t *inf)
 				    entry_group_slot(e) != slot)
 					continue;
 				found = i;
-				same_text = same(e->text, h->text);
+				same_text = text_same(e->text, h->text);
 				break;
 			}
-			if (same(e->text, h->text)) {
+			if (text_same(e->text, h->text)) {
 				found = i;
 				same_text = true;
 				break;
@@ -2243,7 +2422,7 @@ static bool handle_inbox_message(const AprsHeard_t *h, const AprsInfo_t *inf)
 			e->flags = mflags;
 			state_touch();
 		} else {
-			put(e->text, h->text);
+			copy_text(e->text, h->text, sizeof e->text);
 			e->t = gAppsUptimeMs;
 			e->read = 0;
 			e->flags = mflags;
@@ -2274,7 +2453,7 @@ static void handle_alert(const AprsHeard_t *h, uint8_t flags)
 
 			if (same(e->from, h->from) && same(e->kind, kind)) {
 				found = i;
-				same_text = same(e->text, h->text);
+				same_text = text_same(e->text, h->text);
 				break;
 			}
 		}
@@ -2285,7 +2464,7 @@ static void handle_alert(const AprsHeard_t *h, uint8_t flags)
 		e->t = gAppsUptimeMs;
 		e->flags = clean;
 		if (!same_text) {
-			put(e->text, h->text);
+			copy_text(e->text, h->text, sizeof e->text);
 			e->read = 0;
 			state_touch();
 			notify_entry(e, true);
@@ -2299,7 +2478,7 @@ static void handle_alert(const AprsHeard_t *h, uint8_t flags)
 }
 
 /* As a mode: a station heard (not again within DUP_MS) on the main screen: "N0CALL-9 12.3MI NE", or what it is */
-static void pop(const Heard_t *e)
+static void pop(Heard_t *e)
 {
 	static const char DIR[] = "N\0\0NE\0E\0\0SE\0S\0\0SW\0W\0\0NW";   /* 3 bytes each: no table of pointers */
 	char b[24], *o = put(b, e->h.from);
@@ -2308,8 +2487,8 @@ static void pop(const Heard_t *e)
 	*o = 0;
 	if (e->h.has_pos && have_pos()) {
 		uint16_t brg;
-		o = dist_text(o, APRS_Distance(my_lat(), my_lon(), e->h.lat, e->h.lon, miles(), &brg));
-		o = put(o, miles() ? "MI " : "KM ");
+		o = dist_text(o, heard_distance(e, &brg));
+		o = put(o, s_dist_miles ? "MI " : "KM ");
 		put(o, &DIR[(unsigned)((brg + 22u) / 45u) % 8u * 3u]);
 	} else
 		put(o, e->h.kind);
@@ -2363,6 +2542,7 @@ static void heard(const uint8_t *frame, unsigned len)
 			e.count = 1;
 		e.h = h;
 		e.t = gAppsUptimeMs;
+		e.dgen = 0;
 		for (unsigned j = i; j; j--)
 			s_heard[j] = s_heard[j - 1];
 		s_heard[0] = e;
@@ -2376,6 +2556,7 @@ static void heard(const uint8_t *frame, unsigned len)
 	s_heard[0].h = h;
 	s_heard[0].t = gAppsUptimeMs;
 	s_heard[0].count = 1;
+	s_heard[0].dgen = 0;
 	if (s_n < HEARD_N)
 		s_n++;
 	if (s_view == V_LIST)
@@ -2390,13 +2571,7 @@ static void heard(const uint8_t *frame, unsigned len)
 }
 
 /* ---- 1200/2200 receive (see "The firmware writes its own REG_72..." below) */
-#define DX_MAX   332u                   /* longest frame kept, FCS included */
-typedef struct {
-	uint8_t  lvl, ones, ok;
-	uint16_t nb;                        /* bits collected since the last flag */
-	uint8_t  buf[DX_MAX];
-} Dx_t;
-static Dx_t    *s_dx;                   /* [4] in the scratch RAM, 0 if there is no room */
+static Dx_t    *s_dx;                   /* [2] in the scratch RAM, 0 if there is no room */
 static uint32_t s_wstart, s_quiet;      /* window start, last carrier */
 
 static void dx_reset(void)
@@ -2768,7 +2943,7 @@ static uint8_t choice(int by)
 			else if (idx >= R_N)
 				idx -= R_N;
 			s_region = (uint8_t)idx;
-			s_freq = REGIONS[idx].freq;
+			s_freq = REGION_FREQ[idx];
 			s_title_dirty = true;
 		}
 		return (uint8_t)idx;

@@ -1,7 +1,9 @@
-/* Host test of aprs_pkt.c's APRS_DescribeEx classification and emergency detection. */
+/* Host test of aprs_pkt.c's APRS_DescribeEx classification, emergency detection and packed symbol tables. */
 #include <stdio.h>
 #include <string.h>
 #include "aprs_inbox.h"
+
+const char *APRS_SymbolName(char table, char code, char *overlay);
 
 static int fails;
 #define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); fails++; } } while (0)
@@ -65,6 +67,19 @@ int main(void)
 	      "emergency message parses");
 	CHECK(x.kind == APRS_K_MSG_ME && (x.flags & APRS_X_EMERGENCY) != 0 &&
 	      !strcmp(h.seq, "01"), "emergency message still ACKed as individual");
+
+	{
+		char ov = 'x';
+		CHECK(!strcmp(APRS_SymbolName('/', '>', &ov), "CAR") && ov == 0,
+		      "primary symbol name");
+		CHECK(!strcmp(APRS_SymbolName('\\', '!', &ov), "EMERGENCY") && ov == 0,
+		      "alternate symbol name");
+		CHECK(!strcmp(APRS_SymbolName('7', '>', &ov), "CARS & VEHICLES") && ov == '7',
+		      "overlay symbol name");
+		CHECK(!strcmp(APRS_SymbolName('a', '!', &ov), "EMERGENCY") && ov == '0',
+		      "compressed overlay symbol name");
+		CHECK(!strcmp(APRS_SymbolName('/', ' ', &ov), ""), "out-of-range symbol code is empty");
+	}
 
 	if (fails) {
 		printf("%d failure(s)\n", fails);
