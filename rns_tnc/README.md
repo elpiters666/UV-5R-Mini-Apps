@@ -4,6 +4,8 @@ A KISS modem app for Open-UV5R-Mini: a PC or phone runs
 [Reticulum](https://reticulum.network) (Sideband, LXMF) and this app moves
 its packets over AFSK on the air. Proposal and feasibility analysis:
 [issue #16](https://github.com/MegaTheLEGEND/UV-5R-Mini-Apps/issues/16).
+Soft TNC + Columba + HackRF bench report:
+[RETICULUM_INTEGRATION.md](RETICULUM_INTEGRATION.md).
 
 ```
 PC / phone (RNS, Sideband)
