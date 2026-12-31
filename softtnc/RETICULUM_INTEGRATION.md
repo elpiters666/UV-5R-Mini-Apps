@@ -2,7 +2,9 @@
 
 Handoff report for the 2026-12-31 radio-only Reticulum integration work.
 It covers the tests, observed results, artifacts, known problems and pending
-work. Previous Soft TNC work is in
+work. The radio app under test is **Soft TNC** (`softtnc/`), not the separate
+RNS TNC app; the host-side Reticulum interface and bench bridge listed below
+were reused as PC tools. Previous Soft TNC work is in
 [`odd/tasks/softtnc-cpu-perf.md`](../odd/tasks/softtnc-cpu-perf.md).
 
 ## Goal and final topology
