@@ -58,6 +58,49 @@ static unsigned tw_rxbit(Ax25Rx_t *r, bool level);
 #include "radio/afsk.c"
 #undef AX25_RxBit
 
+// AFSK_Sample from radio/afsk.c, keeping the two energies it already computed for its own level decision: the slices
+// below decide on the same two energies, so they need not compute them again.
+static unsigned tw_afsk_sample(Afsk_t *d, int16_t x, int32_t *mark, int32_t *space)
+{
+	int32_t v, e0, e2;
+	uint32_t was;
+	bool level;
+	unsigned got = 0;
+
+	d->dc += ((int32_t)x * 256 - d->dc) >> 7;
+	v = (int32_t)x - (d->dc >> 8);
+	if (v > 32767) v = 32767;
+	if (v < -32768) v = -32768;
+	for (int t = 0; t < 2; t++) {
+		uint8_t a = (uint8_t)(d->ph[t] >> 24);
+		int32_t pi = v * s_sin[(uint8_t)(a + 64u)] >> 15, pq = v * s_sin[a] >> 15;
+		int k = t * 2;
+		d->sum[k] += pi - d->ring[k][d->pos];
+		d->ring[k][d->pos] = pi;
+		d->sum[k + 1] += pq - d->ring[k + 1][d->pos];
+		d->ring[k + 1][d->pos] = pq;
+		d->ph[t] += d->inc[t];
+	}
+	if (++d->pos >= d->n)
+		d->pos = 0;
+
+	e0 = energy(d, 0);
+	e2 = energy(d, 2);
+	*mark = e0;
+	*space = e2;
+	level = e0 > e2;
+	if (level != d->level) {             /* a change belongs half way between two samples of the bit clock */
+		int32_t p = (int32_t)d->pll;
+		d->pll = (uint32_t)(p - p / 4);
+		d->level = level;
+	}
+	was = d->pll;
+	d->pll += d->pll_inc;
+	if (was < 0x80000000u && d->pll >= 0x80000000u)   /* the middle of a bit */
+		got = tw_rxbit(&d->ax, d->level);
+	return got;
+}
+
 #define APP_VERSION "0.93"
 #define APP_BT 1                     // under BLUETOOTH in the menu; the system leaves its own link alone while the app is open (enter)
 #define APP_NEEDS "BT_Raw"           // the rest of what the site shows is in manifest.json
@@ -367,10 +410,8 @@ static unsigned tw_take(Dual_t *d, const uint8_t *buf, unsigned n)
 // The wire's audio doesn't give both tones the same strength, and one wrong bit loses the packet: AFSK_Sample decides with
 // the tones as they are, this with the 1200 Hz one 3 dB down and 3 dB up. On the IC-705 recording of 2026-12-24 that is
 // 4 packets of 5 in place of 1. The energies are there already; a decision costs only its clock and its receiver.
-static unsigned tw_slices(Dual_t *d, unsigned i, unsigned got)
+static unsigned tw_slices(Dual_t *d, unsigned i, unsigned got, int32_t mark, int32_t space)
 {
-	int32_t mark = energy(&d->d[i], 0), space = energy(&d->d[i], 2);
-
 	for (unsigned k = 0; k < 2u; k++) {
 		Slice_t *s = &d->s[i][k];
 		bool level = k ? mark > space / 2 : mark / 2 > space;
@@ -396,19 +437,20 @@ static unsigned tw_slices(Dual_t *d, unsigned i, unsigned got)
 static unsigned tw_dual_sample(Dual_t *d, int16_t x)
 {
 	int32_t y = ((int32_t)x * 32768 - (int32_t)d->prev * 29491) >> 16;   // (x - 0.9 x[-1]) / 2
+	int32_t mark[2], space[2];
 	unsigned n, got = 0;
 
 	d->prev = x;
 	if (d->age < d->window)
 		d->age++;
-	n = AFSK_Sample(&d->d[0], x);
+	n = tw_afsk_sample(&d->d[0], x, &mark[0], &space[0]);
 	if (n)
 		got = tw_take(d, d->d[0].ax.buf, n);
-	n = AFSK_Sample(&d->d[1], (int16_t)y);
+	n = tw_afsk_sample(&d->d[1], (int16_t)y, &mark[1], &space[1]);
 	if (n && !got)
 		got = tw_take(d, d->d[1].ax.buf, n);
-	got = tw_slices(d, 0, got);
-	got = tw_slices(d, 1, got);
+	got = tw_slices(d, 0, got, mark[0], space[0]);
+	got = tw_slices(d, 1, got, mark[1], space[1]);
 	tw_dcd(d, 0);
 	tw_dcd(d, 1);
 	return got;
@@ -1173,7 +1215,7 @@ static void dac_tap(const int16_t *x, uint32_t n)
 	}
 	s_dac_t = now;
 	came = due / s_dac_khz;
-	s_dac_frac = due % s_dac_khz;
+	s_dac_frac = due - came * s_dac_khz;
 	if (s_dac_kept) {
 		uint32_t gap;
 		s_dac_lag += (int32_t)came - (int32_t)n;
@@ -1546,15 +1588,18 @@ static void smooth(int16_t x)
 static void drain(void)
 {
 	int16_t *r = s_m->ring;
-	uint32_t now = SYSTEM_Raw(), ms = (uint32_t)((uint64_t)(now - s_t) * 1000u / SYSTEM_TicksPerSec());
-	uint64_t due = (uint64_t)(now - s_t) * WIRE_RATE + s_def_frac;
+	uint32_t now = SYSTEM_Raw(), tps = SYSTEM_TicksPerSec(), ticks = now - s_t;
+	uint32_t ms10 = (uint32_t)((uint64_t)ticks * 10000u / tps);
+	uint32_t ms = ms10 / 10u, q;
+	uint64_t due = (uint64_t)ticks * WIRE_RATE + s_def_frac;
 	unsigned k;
 
-	if ((uint64_t)(now - s_t) * 10000u / SYSTEM_TicksPerSec() > s_dg_gap)
-		s_dg_gap = (uint32_t)((uint64_t)(now - s_t) * 10000u / SYSTEM_TicksPerSec());
+	if (ms10 > s_dg_gap)
+		s_dg_gap = ms10;
 	s_t = now;
-	s_def += (int32_t)(due / SYSTEM_TicksPerSec());   // both timers run from the crystal, so the counts should agree
-	s_def_frac = (uint32_t)(due % SYSTEM_TicksPerSec());
+	q = (uint32_t)(due / tps);   // both timers run from the crystal, so the counts should agree
+	s_def += (int32_t)q;
+	s_def_frac = (uint32_t)(due - (uint64_t)q * tps);
 	if (!s_resync && SYSTEM_Ms() - s_seen >= STALL_MS && r[s_rd] == EMPTY) {
 		wire_restart();
 		return;
